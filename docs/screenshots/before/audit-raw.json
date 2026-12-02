@@ -1,0 +1,187 @@
+{
+  "url": "https://aditano.github.io/Pittsburgh-3D-Recreation/",
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "loadMs": 7514,
+  "glInfo": {
+    "ok": true,
+    "vendor": "Google Inc. (Google)",
+    "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+    "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+    "drawingBuffer": [
+      1280,
+      800
+    ],
+    "contextAttrs": {
+      "alpha": true,
+      "antialias": true,
+      "depth": true,
+      "desynchronized": false,
+      "failIfMajorPerformanceCaveat": false,
+      "powerPreference": "high-performance",
+      "premultipliedAlpha": true,
+      "preserveDrawingBuffer": false,
+      "stencil": false,
+      "xrCompatible": false
+    }
+  },
+  "shots": [
+    {
+      "name": "mountwashington",
+      "file": "/agent/repos/Pittsburgh-3D-Recreation/docs/screenshots/before/before-mountwashington.png",
+      "bytes": 748612,
+      "pixelProbe": {
+        "center": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "err": 0,
+        "w": 1280,
+        "h": 800
+      }
+    },
+    {
+      "name": "downtown",
+      "file": "/agent/repos/Pittsburgh-3D-Recreation/docs/screenshots/before/before-downtown.png",
+      "bytes": 1171130,
+      "pixelProbe": {
+        "center": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "err": 0,
+        "w": 1280,
+        "h": 800
+      }
+    },
+    {
+      "name": "point",
+      "file": "/agent/repos/Pittsburgh-3D-Recreation/docs/screenshots/before/before-point.png",
+      "bytes": 943468,
+      "pixelProbe": {
+        "center": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "err": 0,
+        "w": 1280,
+        "h": 800
+      }
+    },
+    {
+      "name": "bridges",
+      "file": "/agent/repos/Pittsburgh-3D-Recreation/docs/screenshots/before/before-bridges.png",
+      "bytes": 1082283,
+      "pixelProbe": {
+        "center": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "err": 0,
+        "w": 1280,
+        "h": 800
+      }
+    },
+    {
+      "name": "oakland",
+      "file": "/agent/repos/Pittsburgh-3D-Recreation/docs/screenshots/before/before-oakland.png",
+      "bytes": 1028804,
+      "pixelProbe": {
+        "center": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "err": 0,
+        "w": 1280,
+        "h": 800
+      }
+    },
+    {
+      "name": "aerial",
+      "file": "/agent/repos/Pittsburgh-3D-Recreation/docs/screenshots/before/before-aerial.png",
+      "bytes": 1119558,
+      "pixelProbe": {
+        "center": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "err": 0,
+        "w": 1280,
+        "h": 800
+      }
+    },
+    {
+      "name": "cathedral",
+      "file": "/agent/repos/Pittsburgh-3D-Recreation/docs/screenshots/before/before-cathedral.png",
+      "bytes": 945885,
+      "pixelProbe": {
+        "center": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "err": 0,
+        "w": 1280,
+        "h": 800
+      }
+    },
+    {
+      "name": "stadiums",
+      "file": "/agent/repos/Pittsburgh-3D-Recreation/docs/screenshots/before/before-stadiums.png",
+      "bytes": 1112838,
+      "pixelProbe": {
+        "center": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "err": 0,
+        "w": 1280,
+        "h": 800
+      }
+    }
+  ],
+  "consoleErrors": [],
+  "consoleWarnings": [
+    {
+      "type": "warning",
+      "text": "[.WebGL-0x3e8c001bae00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels"
+    },
+    {
+      "type": "warning",
+      "text": "[.WebGL-0x3e8c001bae00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels"
+    },
+    {
+      "type": "warning",
+      "text": "[.WebGL-0x3e8c001bae00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels"
+    },
+    {
+      "type": "warning",
+      "text": "[.WebGL-0x3e8c001bae00]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat)"
+    },
+    {
+      "type": "warning",
+      "text": "WebGL: INVALID_OPERATION: readPixels: type HALF_FLOAT but ArrayBufferView not Uint16Array"
+    }
+  ],
+  "consoleAllCount": 5,
+  "failedRequests": [],
+  "httpErrors": [],
+  "requestCount": 11
+}

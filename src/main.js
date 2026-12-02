@@ -92,7 +92,9 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(CLEAR_COLOR);
 // Real Allegheny valley haze is a warm-grey blue, not the near-white the old
 // value read as once the ambient came down.
-scene.fog = new THREE.FogExp2(DAY_MODE ? 0x9dbcd8 : 0x05070c, DAY_MODE ? 0.00009 : 0.00026);
+// Allegheny valley haze: a touch denser than the old near-invisible value so
+// distant ridges fall off into the sky lip instead of staying razor-sharp.
+scene.fog = new THREE.FogExp2(DAY_MODE ? 0x9dbcd8 : 0x05070c, DAY_MODE ? 0.000125 : 0.00026);
 
 /**
  * First view when the page opens: the Mount Washington overlook, looking north
@@ -128,7 +130,7 @@ renderer.setClearColor(CLEAR_COLOR, 1);
 renderer.setPixelRatio(targetPixelRatio());
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = DAY_MODE ? 1.0 : 1.08;
+renderer.toneMappingExposure = DAY_MODE ? 1.08 : 1.1;
 renderer.shadowMap.enabled = QUALITY[settings.quality].shadows;
 renderer.shadowMap.type = QUALITY[settings.quality].shadowSoft
   ? THREE.PCFSoftShadowMap
@@ -162,16 +164,19 @@ controls.target.copy(MOUNT_WASHINGTON_VIEW.target);
  */
 const hemi = new THREE.HemisphereLight(
   DAY_MODE ? 0xcfe2f7 : 0xb8c4d8,
-  DAY_MODE ? 0x6a7052 : 0x1a241c,
-  DAY_MODE ? 0.4 : 0.5,
+  // Darker ground lobe doubles as cheap contact fill under eaves and decks.
+  DAY_MODE ? 0x4a5040 : 0x1a241c,
+  DAY_MODE ? 0.38 : 0.5,
 );
 scene.add(hemi);
 
 const SUN_DIR = new THREE.Vector3(DAY_MODE ? 0.55 : 0.5, DAY_MODE ? 0.72 : 0.74, DAY_MODE ? 0.42 : 0.22)
   .normalize();
-const SHADOW_HALF = 1500;
+// 1.2 km half-extent keeps more texels on the downtown bowl than the old 1.5 km
+// frustum, which softens stair-stepped umbras without a heavy cascade setup.
+const SHADOW_HALF = 1200;
 
-const sun = new THREE.DirectionalLight(0xfff6e8, DAY_MODE ? 2.9 : 1.15);
+const sun = new THREE.DirectionalLight(0xfff6e8, DAY_MODE ? 2.85 : 1.15);
 sun.castShadow = QUALITY[settings.quality].shadows;
 sun.shadow.mapSize.set(
   QUALITY[settings.quality].shadowSize,
@@ -180,14 +185,14 @@ sun.shadow.mapSize.set(
 // The light sits 2600 m off the target. near=20 / far=6500 spends most of the
 // shadow map on empty space, so a mediump depth pack (ANGLE) quantises the
 // canopy into buckets large enough to swallow the bowl. Bracket the lit slice.
-sun.shadow.camera.near = 400;
-sun.shadow.camera.far = 5200;
+sun.shadow.camera.near = 500;
+sun.shadow.camera.far = 4800;
 sun.shadow.camera.left = -SHADOW_HALF;
 sun.shadow.camera.right = SHADOW_HALF;
 sun.shadow.camera.top = SHADOW_HALF;
 sun.shadow.camera.bottom = -SHADOW_HALF;
-sun.shadow.bias = -0.0004;
-sun.shadow.normalBias = 0.6;
+sun.shadow.bias = -0.00035;
+sun.shadow.normalBias = 0.55;
 scene.add(sun);
 scene.add(sun.target);
 
@@ -1036,7 +1041,8 @@ function plantTrees(parks, terrainFn, waterIndex, yFn, wooded, exclude = null) {
   // Pittsburgh's hillsides are mostly oak and maple, so a single cone read as a
   // field of identical Christmas trees. Split the stand into rounded broadleaf
   // canopies and a minority of conifers, and vary each instance's proportions
-  // and tint so the massed planting does not repeat.
+  // and tint so the massed planting does not repeat. A second, larger canopy
+  // lobe plus a thin trunk stops the stand reading as floating green beads.
   const broadleaf = [];
   const conifer = [];
   for (let i = 0; i < count; i++) {
@@ -1046,24 +1052,26 @@ function plantTrees(parks, terrainFn, waterIndex, yFn, wooded, exclude = null) {
   }
 
   const group = new THREE.Group();
-  const kinds = [
-    { idx: broadleaf, geom: new THREE.IcosahedronGeometry(4.6, 0), lift: 5.4, squash: 0.86 },
-    { idx: conifer, geom: new THREE.ConeGeometry(3.4, 13, 6), lift: 6.4, squash: 1 },
+  const canopyKinds = [
+    { idx: broadleaf, geom: new THREE.IcosahedronGeometry(5.2, 0), lift: 6.2, squash: 0.82 },
+    { idx: broadleaf, geom: new THREE.IcosahedronGeometry(3.4, 0), lift: 8.4, squash: 0.7, scale: 0.72 },
+    { idx: conifer, geom: new THREE.ConeGeometry(3.6, 14, 6), lift: 7.0, squash: 1 },
   ];
 
-  for (const kind of kinds) {
+  for (const kind of canopyKinds) {
     if (!kind.idx.length) continue;
     const mesh = new THREE.InstancedMesh(kind.geom, materials.treeMat, kind.idx.length);
     mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
     const colors = new Float32Array(kind.idx.length * 3);
     const tint = new THREE.Color();
+    const scaleMul = kind.scale ?? 1;
     for (let n = 0; n < kind.idx.length; n++) {
       const i = kind.idx[n];
       const x = positions[i * 4];
       const y = positions[i * 4 + 1];
       const z = positions[i * 4 + 2];
-      const s = positions[i * 4 + 3];
-      const wobble = 0.78 + hash01(z * 0.7, x * 0.9) * 0.5;
+      const s = positions[i * 4 + 3] * scaleMul;
+      const wobble = 0.78 + hash01(z * 0.7 + scaleMul, x * 0.9) * 0.5;
       dummy.position.set(x, y + kind.lift * s * kind.squash, z);
       dummy.scale.set(s * wobble, s * kind.squash * (1.9 - wobble), s * wobble);
       dummy.rotation.y = hash01(x, z) * Math.PI * 2;
@@ -1074,7 +1082,7 @@ function plantTrees(parks, terrainFn, waterIndex, yFn, wooded, exclude = null) {
       // lightness has to be authored as sRGB and converted or the canopy comes
       // out bleached. Broadleaf foliage sits near 0.09 albedo and is far less
       // saturated than a paint-chip green - closer to olive than to emerald.
-      tint.setHSL(0.22 + h * 0.06, 0.24 + h * 0.16, 0.24 + h * 0.13, THREE.SRGBColorSpace);
+      tint.setHSL(0.22 + h * 0.06, 0.24 + h * 0.16, 0.22 + h * 0.12, THREE.SRGBColorSpace);
       colors[n * 3] = tint.r;
       colors[n * 3 + 1] = tint.g;
       colors[n * 3 + 2] = tint.b;
@@ -1083,6 +1091,29 @@ function plantTrees(parks, terrainFn, waterIndex, yFn, wooded, exclude = null) {
     mesh.castShadow = false;
     mesh.receiveShadow = true;
     group.add(mesh);
+  }
+
+  // Trunks: one instanced cylinder per tree. Cheap, and they pin canopies to the
+  // ground when the camera is low enough to resolve them.
+  if (materials.trunkMat && count > 0) {
+    const trunkGeom = new THREE.CylinderGeometry(0.35, 0.55, 1, 5);
+    const trunks = new THREE.InstancedMesh(trunkGeom, materials.trunkMat, count);
+    trunks.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+    for (let i = 0; i < count; i++) {
+      const x = positions[i * 4];
+      const y = positions[i * 4 + 1];
+      const z = positions[i * 4 + 2];
+      const s = positions[i * 4 + 3];
+      const tall = 4.2 + s * 3.4;
+      dummy.position.set(x, y + tall * 0.5, z);
+      dummy.scale.set(s * 0.85, tall, s * 0.85);
+      dummy.rotation.set(0, hash01(z, x) * Math.PI * 2, 0);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(i, dummy.matrix);
+    }
+    trunks.castShadow = false;
+    trunks.receiveShadow = true;
+    group.add(trunks);
   }
   return group;
 }

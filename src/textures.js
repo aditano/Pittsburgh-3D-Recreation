@@ -761,8 +761,35 @@ function makeNightEnv() {
   return tex;
 }
 
+/**
+ * Cheap contact AO on extruded facades.
+ *
+ * Facade UVs store height in floors (`(y - baseY) / floorH`), while roof decks
+ * are pinned near (0.003, 0.003). Darken the first ~two floors on walls only so
+ * massing sits on the ground without a screen-space AO pass (too heavy for
+ * iPhone Safari).
+ */
+function applyContactAO(mat) {
+  const prevKey = mat.customProgramCacheKey?.bind(mat);
+  const prevCompile = mat.onBeforeCompile?.bind(mat);
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey() : 'std'}|contact-ao-v1`;
+  mat.onBeforeCompile = (shader, renderer) => {
+    prevCompile?.(shader, renderer);
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+       {
+         float roofPin = step(vMapUv.x, 0.01) * step(vMapUv.y, 0.01);
+         float ao = mix(0.64, 1.0, smoothstep(0.0, 2.1, vMapUv.y));
+         diffuseColor.rgb *= mix(ao, 1.0, roofPin);
+       }`,
+    );
+  };
+  return mat;
+}
+
 function stdMat(maps, extras = {}) {
-  return new THREE.MeshStandardMaterial({
+  const mat = new THREE.MeshStandardMaterial({
     map: maps.map,
     // Same canvas for both: three.js reads roughness from .g and metalness from
     // .b, so the facade can carry rough dielectric spandrel and mirror glazing
@@ -778,6 +805,7 @@ function stdMat(maps, extras = {}) {
     vertexColors: extras.vertexColors ?? true,
     envMapIntensity: extras.envMapIntensity ?? 0.35,
   });
+  return extras.skipContactAO ? mat : applyContactAO(mat);
 }
 
 /**
@@ -846,7 +874,9 @@ function makeFoamMaterial(dayMode) {
  * what makes the stock read as patterned boxes instead of buildings. In daylight
  * the windows are glass reflecting sky, and only the odd interior light shows.
  */
-const DAY_LIT_SCALE = 0.06;
+// Enough for the odd late-afternoon interior to sparkle without turning every
+// wall into a lit grid. Night still multiplies the authored emissiveIntensity.
+const DAY_LIT_SCALE = 0.1;
 
 export function createCityMaterials({ dayMode = true, textureSize = 1024 } = {}) {
   facadeDayMode = dayMode;
@@ -1056,7 +1086,7 @@ export function createCityMaterials({ dayMode = true, textureSize = 1024 } = {})
         {
           emissive: 0xa8c4d8,
           emissiveIntensity: 0.85,
-          envMapIntensity: dayMode ? 0.3 : 1.1,
+          envMapIntensity: dayMode ? 0.48 : 1.15,
         },
       ),
       floorH: 3.45,
@@ -1106,7 +1136,7 @@ export function createCityMaterials({ dayMode = true, textureSize = 1024 } = {})
         {
           emissive: 0x6aa898,
           emissiveIntensity: 0.75,
-          envMapIntensity: dayMode ? 0.4 : 1.2,
+          envMapIntensity: dayMode ? 0.58 : 1.25,
           // The complex has one specific glass. Letting the per-building tint
           // multiply it too pushed it to pale mint, which is most of why the
           // whole west end of downtown read as one pale blue mass.
@@ -1577,6 +1607,11 @@ export function createCityMaterials({ dayMode = true, textureSize = 1024 } = {})
     roughness: 1,
     metalness: 0,
   });
+  const trunkMat = new THREE.MeshStandardMaterial({
+    color: dayMode ? 0x5a4636 : 0x1a1410,
+    roughness: 0.95,
+    metalness: 0.02,
+  });
 
   return {
     families,
@@ -1590,6 +1625,7 @@ export function createCityMaterials({ dayMode = true, textureSize = 1024 } = {})
     pavingMat,
     sandMat,
     treeMat,
+    trunkMat,
     envMap: makeNightEnv(),
     dayMode,
   };

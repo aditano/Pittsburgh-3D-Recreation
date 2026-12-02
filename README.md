@@ -1,6 +1,6 @@
 # Pittsburgh 3D Recreation
 
-Procedural Three.js recreation of Pittsburgh in the dark architectural-maquette style — extruded OSM building footprints, street network, three-rivers confluence, and stylized bridges.
+Procedural Three.js recreation of Pittsburgh as a living architectural maquette — extruded OSM building footprints, street network, three-rivers confluence, stylized bridges, and a continuous day/night lighting cycle (default late afternoon).
 
 Inspired by [Daniel Farinax’s San Francisco Three.js city loop](https://x.com/daniel_farinax/status/2088353519225237799).
 
@@ -78,6 +78,13 @@ Sources: [PRT developer resources](https://www.rideprt.org/business-center/devel
 Each business record includes its original OSM feature URL. Existing USGS 3DEP
 terrain and detailed building geometry remain the geographic foundation.
 
+
+## Visual fidelity notes
+
+See [`docs/AUDIT.md`](docs/AUDIT.md) for a Playwright-based visual audit (1280×800,
+SwiftShader) and before/after screenshots under `docs/screenshots/`. Facades,
+water, bridges, trees and sky remain procedural; no copyrighted textures are
+bundled. External data licenses are listed under [License](#license).
 
 ## Higher-detail core and lighting
 
