@@ -1,0 +1,57 @@
+{
+  "url": "http://127.0.0.1:4173/",
+  "loadMs": 6607,
+  "shots": [
+    {
+      "name": "mountwashington",
+      "bytes": 807912
+    },
+    {
+      "name": "downtown",
+      "bytes": 1263140
+    },
+    {
+      "name": "point",
+      "bytes": 1003152
+    },
+    {
+      "name": "bridges",
+      "bytes": 1157036
+    },
+    {
+      "name": "oakland",
+      "bytes": 1159613
+    },
+    {
+      "name": "aerial",
+      "bytes": 1183148
+    },
+    {
+      "name": "cathedral",
+      "bytes": 1034021
+    },
+    {
+      "name": "stadiums",
+      "bytes": 1246373
+    }
+  ],
+  "consoleErrors": [],
+  "consoleWarnings": [
+    {
+      "type": "warning",
+      "text": "[.WebGL-0x314c001c3800]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels"
+    },
+    {
+      "type": "warning",
+      "text": "[.WebGL-0x314c001c3800]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels"
+    },
+    {
+      "type": "warning",
+      "text": "[.WebGL-0x314c001c3800]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels"
+    },
+    {
+      "type": "warning",
+      "text": "[.WebGL-0x314c001c3800]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat)"
+    }
+  ]
+}
