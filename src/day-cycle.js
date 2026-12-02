@@ -59,6 +59,13 @@ export function createDayCycle(ctx, getWeather, setWeather) {
     const elevation = Math.sin(angle);
     const day = THREE.MathUtils.smoothstep(elevation, -0.12, 0.3);
     const night = 1 - day;
+    // Window and lamp glow begins in late afternoon, before full night, so 17:00
+    // already shows a few lit floors instead of waiting for civil dusk.
+    const interior = THREE.MathUtils.clamp(
+      night + THREE.MathUtils.smoothstep(elevation, 0.42, 0.12) * 0.55,
+      0,
+      1,
+    );
     applyWeatherLook(weatherSeen, ctx);
     const sunBase = ctx.sun.intensity;
     const hemiBase = ctx.hemi.intensity;
@@ -96,9 +103,9 @@ export function createDayCycle(ctx, getWeather, setWeather) {
     if (!scrubbing && document.activeElement !== slider) slider.value = hour;
     for (const mat of lamps) {
       mat.emissive.setHex(0xffc878);
-      mat.emissiveIntensity = night * 3;
+      mat.emissiveIntensity = interior * 3;
     }
-    for (const {mat, base} of facades) mat.emissiveIntensity = base + night * 0.85;
+    for (const {mat, base} of facades) mat.emissiveIntensity = base + interior * 0.85;
     ctx.materials.roadMat.roughness = weatherSeen === 'rain' ? 0.35 : 0.9;
     return night;
   }};

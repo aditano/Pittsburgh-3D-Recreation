@@ -36,10 +36,15 @@ function halfFloatRenders(renderer) {
     renderer.setRenderTarget(probe);
     renderer.setClearColor(0x336699, 1);
     renderer.clear();
-    const pixel = new Uint8Array(4);
+    // WebGL2 half-float colour buffers must be read as Uint16Array. A Uint8Array
+    // probe throws INVALID_OPERATION on ANGLE/SwiftShader and falsely rejects a
+    // working path (plus a console warning on every load).
+    const pixel = new Uint16Array(4);
     renderer.readRenderTargetPixels(probe, 0, 0, 1, 1, pixel);
     const error = gl.getError();
-    ok = error === gl.NO_ERROR && pixel[2] > 16;
+    // Half-float 1.0 is typically 0x3c00; accept any non-zero blue channel after
+    // clearing to 0x336699 so we know the attachment actually stuck.
+    ok = error === gl.NO_ERROR && pixel[2] > 0;
   } catch {
     ok = false;
   } finally {

@@ -62,6 +62,10 @@ export function createSkyDome({ day = true, sunDir = null } = {}) {
         vec3 col = mix(uHorizon, uZenith, pow(h, mix(0.65, 0.85, uDay)));
         float sun = pow(max(dot(dir, uSunDir), 0.0), mix(64.0, 128.0, uDay));
         col += uGlow * sun * mix(0.35, 0.65, uDay);
+        // Soft high-cloud sheets: two low-frequency sines, no noise texture.
+        float cloud = max(0.0, sin(dir.x * 2.8 + dir.z * 1.6) * sin(dir.x * 1.15 - dir.z * 2.4));
+        cloud *= smoothstep(0.04, 0.38, dir.y) * smoothstep(0.85, 0.35, dir.y);
+        col = mix(col, mix(uHorizon, uGlow, 0.45), cloud * 0.11 * uDay);
         float city = smoothstep(0.0, 0.22, 0.22 - dir.y) * smoothstep(0.0, 0.5, dir.y + 0.08);
         col += uCityGlow * city * mix(0.18, 0.06, uDay);
         float stars = step(0.997, fract(sin(dot(floor(dir.xz * 800.0), vec2(12.9898, 78.233))) * 43758.5453));

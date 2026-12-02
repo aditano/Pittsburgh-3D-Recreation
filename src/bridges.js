@@ -426,8 +426,10 @@ function addSuspension(geoms, concrete, frame, deckY, width, rec, fracs, main) {
    * polygonal drape rather than a deep catenary.
    */
   const midY = eyebar ? girderTop + 0.8 : deckY + towerH * 0.26;
-  const chainThick = eyebar ? 0.9 : 0.7;
-  const hangThick = eyebar ? 0.38 : 0.3;
+  // Slightly thicker than true section so cables survive MSAA / 1× DPR instead
+  // of aliasing into a sparkling 1-pixel line against sky and water.
+  const chainThick = eyebar ? 1.05 : 0.85;
+  const hangThick = eyebar ? 0.48 : 0.38;
 
   for (const t of fracs) {
     const legBase = deckY - 4;
