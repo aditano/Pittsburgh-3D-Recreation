@@ -259,7 +259,7 @@ export function createWaterMaterial({ dayMode = true } = {}) {
   // environment probe's specular contribution is replaced in the shader instead;
   // its irradiance is kept, since that skylight is real.
   const mat = new THREE.MeshStandardMaterial({
-    color: dayMode ? 0x2f3a35 : 0x081014,
+    color: dayMode ? 0x3d4433 : 0x081014,
     roughness: dayMode ? 0.28 : 0.26,
     metalness: 0.0,
     transparent: true,
@@ -406,15 +406,15 @@ export function createWaterMaterial({ dayMode = true } = {}) {
            // patch takes the mirror direction alone. On a river that difference
            // is most of the visible mottling, because up is bright sky and the
            // mirror direction is usually the dark far bank.
-           vec3 refl = normalize(mix(reflect(-rViewW, rNormalW), rNormalW, 0.03 + rField.chop * 0.20));
+           vec3 refl = normalize(mix(reflect(-rViewW, rNormalW), rNormalW, 0.06 + rField.chop * 0.2));
            vec3 reflected=riverSurround(refl);
            if(uReflectionMix>.5){
              vec4 projected=uReflectionMatrix*vec4(vWorldPos,1.0);
              vec2 uv=projected.xy/projected.w;
-             uv+=rField.slope*.035;
-             float edge=smoothstep(0.0,.04,uv.x)*smoothstep(0.0,.04,uv.y)*smoothstep(0.0,.04,1.0-uv.x)*smoothstep(0.0,.04,1.0-uv.y);
-             vec3 captured=sampleRiverReflection(uv);
-             reflected=mix(reflected,captured,edge*.88);
+             uv+=rField.slope*.08;
+             float edge=smoothstep(0.0,.02,uv.x)*smoothstep(0.0,.02,uv.y)*smoothstep(0.0,.02,1.0-uv.x)*smoothstep(0.0,.02,1.0-uv.y);
+             vec3 captured=min(sampleRiverReflection(uv),vec3(12.0));
+             reflected=mix(reflected,captured,edge*.8);
            }
            reflectedLight.indirectSpecular = reflected * fres;
          }

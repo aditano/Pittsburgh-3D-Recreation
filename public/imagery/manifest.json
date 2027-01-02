@@ -1,0 +1,28 @@
+{
+ "source": "USDA/USGS The National Map: Orthoimagery (public domain)",
+ "url": "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/export",
+ "fetched": "2027-01-02",
+ "layers": {
+  "wide": {
+   "file": "wide.jpg",
+   "minX": -6300,
+   "minZ": -6000,
+   "w": 15000,
+   "d": 11200
+  },
+  "core": {
+   "file": "core.jpg",
+   "minX": -2400,
+   "minZ": -2800,
+   "w": 8192,
+   "d": 5120
+  },
+  "horizon": {
+   "file": "horizon.jpg",
+   "minX": -30000,
+   "minZ": -30000,
+   "w": 60000,
+   "d": 60000
+  }
+ }
+}

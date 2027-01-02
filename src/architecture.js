@@ -78,7 +78,9 @@ const TRIM_UV = [0.03, 0.0055];
 const PIN_NONE = 0;
 const PIN_STONE = 1;
 const PIN_DARK = 2;
-const PIN_UV = [null, TRIM_UV, ROOF_UV];
+const PIN_BASE = 3;
+const PIN_UV = [null, TRIM_UV, ROOF_UV, ROOF_UV];
+export const facadeGrid = (style) => FACADE_GRID[style] || DEFAULT_GRID;
 
 /**
  * Window grid that `paintFacade()` draws into each family's canvas, so one
@@ -776,6 +778,77 @@ function applyArchitectureUVs(geom, builder, floorH, windowW, baseY, grid) {
   geom.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
 }
 
+/**
+ * Per-face mapping for the city facade shader. Each wall quad gets a whole
+ * number of window bays measured along the wall itself, so windows are never
+ * stretched on diagonal streets or sliced at corners. `aFace` carries
+ * (metres along face, face length, ground height, packed kind/frontage/seed).
+ */
+function applyFaceAttributes(geom, builder, o) {
+  const pos = geom.attributes.position.array;
+  const nrm = geom.attributes.normal.array;
+  const idx = geom.index.array;
+  const n = pos.length / 3;
+  const uv = new Float32Array(n * 2);
+  const face = new Float32Array(n * 4);
+  const [cols, rows] = o.grid;
+  const seedBits = 64 * Math.floor(o.seed * 255);
+  const uOff = Math.floor(h01(o.seed, 31) * cols);
+  for (let t = 0; t < idx.length; ) {
+    const a = idx[t];
+    const quad = t + 5 < idx.length && idx[t + 3] === a && idx[t + 4] === idx[t + 2] && idx[t + 5] === a + 3;
+    const cnt = quad ? 4 : 3;
+    t += quad ? 6 : 3;
+    const pin = builder.pin[a] | 0;
+    const nx = nrm[a * 3], ny = nrm[a * 3 + 1], nz = nrm[a * 3 + 2];
+    let kind = pin === PIN_STONE ? 1 : pin === PIN_DARK ? 2 : pin === PIN_BASE ? 4 : 0;
+    if (ny > 0.3 && (kind === 2 || kind === 0)) kind = 3;
+    if (ny < -0.55 && kind === 0) kind = 2;
+    const hl = Math.hypot(nx, nz) || 1;
+    // Tangent pointing to the viewer's right when facing the wall.
+    const tx = nz / hl, tz = -nx / hl;
+    let lo = Infinity, hi = -Infinity, ylo = Infinity, yhi = -Infinity, mx = 0, mz = 0;
+    for (let k = 0; k < cnt; k++) {
+      const v = (a + k) * 3;
+      const s = pos[v] * tx + pos[v + 2] * tz;
+      if (s < lo) lo = s;
+      if (s > hi) hi = s;
+      if (pos[v + 1] < ylo) ylo = pos[v + 1];
+      if (pos[v + 1] > yhi) yhi = pos[v + 1];
+      mx += pos[v]; mz += pos[v + 2];
+    }
+    mx /= cnt; mz /= cnt;
+    const len = hi - lo;
+    let front = 0;
+    const grounded = ylo <= o.baseY + 0.5 && Math.abs(ny) < 0.3;
+    if (grounded && (kind === 0 || kind === 4)) {
+      front = len < 2.2 ? 0 : o.frontage(mx, mz, nx / hl, nz / hl, len);
+      if (front === 6) { front = 0; if (kind === 0) kind = 5; }
+    }
+    if (kind === 0 && quad && len < o.windowW * 0.55) kind = 5;
+    const bays = Math.max(1, Math.round(len / o.windowW));
+    const packed = kind + 8 * front + seedBits;
+    for (let k = 0; k < cnt; k++) {
+      const v = a + k;
+      const x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2];
+      const s = x * tx + z * tz - lo;
+      if (kind === 0) {
+        uv[v * 2] = (uOff + (quad ? (s / (len || 1)) * bays : (s + lo) / o.windowW)) / cols;
+        uv[v * 2 + 1] = (y - o.floorY) / (o.floorH * rows);
+      } else {
+        const p = PIN_UV[kind === 1 || kind === 5 ? 1 : 2];
+        uv[v * 2] = p[0]; uv[v * 2 + 1] = p[1];
+      }
+      face[v * 4] = s;
+      face[v * 4 + 1] = len;
+      face[v * 4 + 2] = grounded ? o.ground(x, z) : -1000;
+      face[v * 4 + 3] = packed;
+    }
+  }
+  geom.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geom.setAttribute('aFace', new THREE.BufferAttribute(face, 4));
+}
+
 /* ------------------------------------------------------------------ */
 /* level of detail                                                     */
 /* ------------------------------------------------------------------ */
@@ -1322,9 +1395,9 @@ function trimProportions(seed, style, height, typ) {
  * above stepped back to `shaft`. Reads as a proud plinth without projecting.
  * @returns {number} y at which the shaft starts
  */
-function emitBase(wall, trim, ring, shaft, y0, p) {
-  const sf = y0 + p.baseH;
-  band(wall, ring, y0, ring, sf, null, p.baseGlazed ? PIN_DARK : PIN_STONE);
+function emitBase(wall, trim, ring, shaft, y0, p, grade = y0, faced = false) {
+  const sf = grade + p.baseH;
+  band(wall, ring, y0, ring, sf, null, faced ? PIN_BASE : p.baseGlazed ? PIN_DARK : PIN_STONE);
   band(trim, ring, sf, ring, sf + p.sillH, null, PIN_STONE);
   band(trim, ring, sf + p.sillH, shaft, sf + p.sillH, null, PIN_STONE);
   return sf + p.sillH;
@@ -2583,8 +2656,10 @@ export function buildArticulatedBuilding(opts) {
     floorH = 3.5,
     windowW = 3.2,
     skirt = 0,
-    indexed = false,
+    indexed: indexedOpt = false,
+    facade = null,
   } = opts || {};
+  const indexed = facade ? true : indexedOpt;
 
   const empty = { wall: null, trim: null, tier: 0, triangles: 0, roofRing: null, roofY: baseY };
   const raw = ringFromFootprint(footprint);
@@ -2600,12 +2675,24 @@ export function buildArticulatedBuilding(opts) {
   const wall = new Builder({ pins: true, indexed });
   const trim = new Builder({ pins: true, indexed });
 
+  let floorY = baseY;
+  let baseTop = baseY;
+  let lot = raw;
   const finish = (roofRing, roofY) => {
     const wallGeom = wall.geometry();
     const trimGeom = trim.geometry();
-    if (wallGeom) applyArchitectureUVs(wallGeom, wall, floorH, windowW, baseY, grid);
-    if (trimGeom) applyArchitectureUVs(trimGeom, trim, floorH, windowW, baseY, grid);
+    if (facade) {
+      const o = { grid, seed: s, baseY, floorY, floorH, windowW, ground: facade.ground, frontage: facade.frontage };
+      if (wallGeom) applyFaceAttributes(wallGeom, wall, o);
+      if (trimGeom) applyFaceAttributes(trimGeom, trim, o);
+    } else {
+      if (wallGeom) applyArchitectureUVs(wallGeom, wall, floorH, windowW, baseY, grid);
+      if (trimGeom) applyArchitectureUVs(trimGeom, trim, floorH, windowW, baseY, grid);
+    }
     return {
+      lot,
+      baseTop,
+      landmark: !!lm,
       wall: wallGeom,
       trim: trimGeom,
       tier: det,
@@ -2617,6 +2704,28 @@ export function buildArticulatedBuilding(opts) {
 
   if (det === 0) {
     const ring = simplifyRing(raw, SIMPLIFY_TOL, MAX_RING_VERTS[0]);
+    lot = ring;
+    if (facade) {
+      // Most of Pittsburgh's houses carry a pitched roof.
+      const area = polygonArea(ring);
+      if (facade.pitch && ring.length === 4 && h >= 5 && area > 45 && area < 320 && h01(s, 7) < 0.8) {
+        const ang = dominantAngle(ring);
+        const ext = planExtent(ring, ang);
+        const rise = clamp(ext.across * 0.38, 1.8, 4.2);
+        const eave = baseY + Math.max(3.2, h - rise * 0.6);
+        const ridge = ridgeAxisRing(ring, ang);
+        band(wall, ring, y0, ring, eave, null, PIN_NONE);
+        for (let i = 0; i < 4; i++) {
+          const a = ring[i], b = ring[(i + 1) % 4], c = ridge[(i + 1) % 4], d = ridge[i];
+          const gable = Math.hypot(c[0] - d[0], c[1] - d[1]) < 1;
+          wall.quad([a[0], eave, a[1]], [d[0], eave + rise, d[1]], [c[0], eave + rise, c[1]], [b[0], eave, b[1]], null, gable ? PIN_STONE : PIN_DARK);
+        }
+        return finish(null, eave + rise);
+      }
+      band(wall, ring, y0, ring, baseY + h, null, PIN_NONE);
+      capUp(wall, ring, baseY + h, null, PIN_DARK);
+      return finish(null, baseY + h);
+    }
     band(wall, ring, y0, ring, baseY + h, null, PIN_NONE);
     capUp(wall, ring, baseY + h, null, PIN_DARK);
     capDown(wall, ring, y0, null, PIN_DARK);
@@ -2629,6 +2738,7 @@ export function buildArticulatedBuilding(opts) {
   if (!tiers.length) return empty;
 
   const baseRing = tiers[0].ring;
+  lot = baseRing;
   const prog = buildingProgram(baseRing, h, s, style);
   // a landmark's silhouette is the crown's business, never a hashed hip roof
   if (lm) prog.roof = { form: 'flat', rise: 0 };
@@ -2637,6 +2747,17 @@ export function buildArticulatedBuilding(opts) {
   // reveal: US Steel's box columns only read as columns if there is a wall
   // plane behind them for them to stand proud of.
   if (lm && lm.reveal) p.reveal = lm.reveal;
+  if (facade) {
+    // The base is one real storey measured from grade, and the capital above
+    // the shaft is glazed like the rest of the building.
+    if (prog.typ !== 'house') {
+      p.baseH = clamp(p.baseH, 4.4, prog.typ === 'tower' ? 6.2 : 5.2);
+      p.sillH = Math.min(p.sillH, 0.45);
+    }
+    if (!lm) p.capitalH = Math.min(p.capitalH, 1.6);
+    if (!lm && prog.typ !== 'house') p.corniceH = Math.min(p.corniceH, 3.2);
+  }
+  const grade = facade ? baseY : y0;
   const budget = lm ? 3200 : det === 2 ? 2100 : 460;
   let deck = null;
   let pitch = null;
@@ -2657,8 +2778,12 @@ export function buildArticulatedBuilding(opts) {
 
     // the base course belongs to the ground tier only
     const wantBase =
-      i === 0 && shaft !== ring && ty1 - ty0 > p.baseH + p.sillH + p.corniceH + 2.2;
-    const sy0 = wantBase ? emitBase(wall, trim, ring, shaft, ty0, p) : ty0;
+      i === 0 && shaft !== ring && ty1 - (facade ? baseY : ty0) > p.baseH + p.sillH + p.corniceH + 2.2;
+    const sy0 = wantBase ? emitBase(wall, trim, ring, shaft, ty0, p, grade, !!facade) : ty0;
+    if (wantBase && facade) {
+      baseTop = sy0 - p.sillH;
+      floorY = sy0;
+    }
     const shaftRing = wantBase ? shaft : ring;
 
     if (pitched) {
@@ -2710,7 +2835,7 @@ export function buildArticulatedBuilding(opts) {
 
   // closed underside: shadow maps render back faces, and on a slope the
   // downhill side of a footprint sits above the terrain
-  capDown(wall, baseRing, y0, null, PIN_DARK);
+  if (!facade) capDown(wall, baseRing, y0, null, PIN_DARK);
 
   if (lm && deck && CROWNS[lm.crown]) {
     const last = tiers[tiers.length - 1];
@@ -2774,11 +2899,11 @@ export function buildArticulatedBuilding(opts) {
  * middling grey, ducting is darker, and rails and louvres are close to black.
  */
 const ROOF_COLORS = {
-  duct: [0.075, 0.078, 0.086],
-  metal: [0.095, 0.098, 0.106],
-  rail: [0.038, 0.04, 0.045],
-  louvre: [0.05, 0.052, 0.058],
-  tank: [0.062, 0.05, 0.04],
+  duct: [0.2, 0.2, 0.2],
+  metal: [0.26, 0.26, 0.25],
+  rail: [0.08, 0.08, 0.085],
+  louvre: [0.1, 0.1, 0.105],
+  tank: [0.14, 0.1, 0.075],
 };
 
 function tinted(base, k) {

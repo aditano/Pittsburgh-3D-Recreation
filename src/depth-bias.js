@@ -24,9 +24,10 @@ export function useClipDepthBias(material, bias) {
   material.polygonOffsetUnits = 0;
   const previous = material.onBeforeCompile;
   const previousKey = material.customProgramCacheKey;
+  const chained = !Object.prototype.hasOwnProperty.call(material, 'onBeforeCompile') || !!previous.chained;
   const token = Number(bias).toExponential(2);
   material.onBeforeCompile = (shader, renderer) => {
-    previous?.(shader, renderer);
+    previous?.call(material, shader, renderer);
     const needle = '#include <project_vertex>';
     if (!shader.vertexShader.includes(needle)) return;
     shader.vertexShader = shader.vertexShader.replace(
@@ -34,6 +35,7 @@ export function useClipDepthBias(material, bias) {
       `${needle}\n\tgl_Position.z += (${token}) * gl_Position.w;`,
     );
   };
+  material.onBeforeCompile.chained = chained;
   material.customProgramCacheKey = function cacheKey() {
     const base = previousKey ? previousKey.call(this) : '';
     return `${base}|clip-bias-${token}`;

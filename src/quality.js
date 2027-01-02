@@ -40,10 +40,10 @@ export const QUALITY = {
     bloom: true,
     particles: 1,
     reflection: true,
-    reflectionScale: 0.55,
+    reflectionScale: 0.4,
     reflectionHz: 30,
     reflectionSamples: 2,
-    reflectionCap: 1400,
+    reflectionCap: 1024,
   },
   ultra: {
     shadows: true,
@@ -98,7 +98,7 @@ export function loadSettings(constrained) {
   const resRaw = Number(readSetting(RESOLUTION_KEY));
   const resolution = RESOLUTION_PCTS.includes(resRaw) ? resRaw : defaultResolution(constrained);
   const weatherRaw = (readSetting(WEATHER_KEY) || '').toLowerCase();
-  const weather = weatherRaw === 'rain' || weatherRaw === 'snow' ? weatherRaw : 'sunny';
+  const weather = ['rain', 'snow', 'cloudy', 'fog'].includes(weatherRaw) ? weatherRaw : 'sunny';
   return { quality, resolution, weather };
 }
 

@@ -59,6 +59,8 @@
 
     <nav class="hud-weather" id="weather" aria-label="Weather">
       <button type="button" data-weather="sunny" class="active">Sunny</button>
+      <button type="button" data-weather="cloudy">Cloudy</button>
+      <button type="button" data-weather="fog">Fog</button>
       <button type="button" data-weather="rain">Rain</button>
       <button type="button" data-weather="snow">Snow</button>
     </nav>
@@ -78,6 +80,7 @@
 
     <section class="city-tools" aria-label="City explorer">
       <div class="time-heading"><span class="eyebrow">Pittsburgh local simulation</span><output id="city-clock">17:00</output></div>
+      <div class="live-row"><button type="button" id="live-now" aria-pressed="false" title="Match the current time and weather in Pittsburgh">Pittsburgh now</button><p id="live-status" aria-live="polite"></p></div>
       <label class="time-label" for="time-slider">Time of day <span>24-hour cycle</span></label>
       <input id="time-slider" type="range" min="0" max="23.99" step="0.01" value="17" />
       <div class="tool-row"><button id="cycle-play" aria-pressed="false">Pause day</button><label><input id="weather-cycle" type="checkbox" checked /> Cycle weather</label></div>
