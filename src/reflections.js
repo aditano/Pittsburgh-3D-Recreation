@@ -79,7 +79,7 @@ function targetExtent(renderer, quality) {
   return { width, height };
 }
 
-export function createRiverReflections(renderer, scene, camera, uniforms, waterMaterial, excluded, isVisible = null) {
+export function createRiverReflections(renderer, scene, camera, uniforms, waterMaterial, excluded, isVisible = null, setCheap = null) {
   const mirror = new THREE.Object3D();
   mirror.rotation.x = -Math.PI / 2;
   mirror.position.y = 0.3;
@@ -200,12 +200,14 @@ export function createRiverReflections(renderer, scene, camera, uniforms, waterM
     renderer.xr.enabled = false;
     renderer.shadowMap.autoUpdate = false;
     try {
+      setCheap?.(true);
       renderer.setRenderTarget(renderTarget);
       renderer.clear();
       renderer.render(scene, virtualCamera);
       uniforms.uReflectionMatrix.value.copy(textureMatrix).multiply(inverse);
       valid = true;
     } finally {
+      setCheap?.(false);
       renderer.toneMapping = tone;
       renderer.xr.enabled = xr;
       renderer.shadowMap.autoUpdate = shadows;

@@ -67,7 +67,7 @@ export function createSunShadows(sun, scene, size = 2048) {
   return {
     far,
     cascades,
-    invalidate() { for (const c of cascades) c.dirty = true; },
+    invalidate(nearOnly = false) { cascades[0].dirty = true; if (!nearOnly) cascades[1].dirty = true; },
     configure(enabled, mapSize) {
       for (const c of cascades) {
         c.light.castShadow = enabled;

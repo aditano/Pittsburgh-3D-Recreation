@@ -54,7 +54,7 @@ export function createSignals(mapped,segments,yFn,scene,street=null){
  const box=new THREE.BoxGeometry(1,1,1),dummy=new THREE.Object3D();
  const poles=new THREE.InstancedMesh(box,new THREE.MeshStandardMaterial({color:0x2c2e2e,metalness:.4,roughness:.6}),heads.length*2);
  const housings=new THREE.InstancedMesh(box,new THREE.MeshStandardMaterial({color:0xc9a227,roughness:.55}),heads.length);
- const lamps=new THREE.InstancedMesh(new THREE.SphereGeometry(.13,8,6),new THREE.MeshBasicMaterial({color:0xffffff}),heads.length*3);
+ const lamps=new THREE.InstancedMesh(street?new THREE.OctahedronGeometry(.15,0):new THREE.SphereGeometry(.13,8,6),new THREE.MeshBasicMaterial({color:0xffffff}),heads.length*3);
  lamps.instanceMatrix.setUsage(THREE.StaticDrawUsage);
  function set(mesh,i,x,y,z,heading,w,h,d){dummy.position.set(x,y,z);dummy.rotation.set(0,heading,0);dummy.scale.set(w,h,d);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);}
  heads.forEach((h,i)=>{const y=yFn(h.x,h.z),fx=Math.sin(h.heading),fz=Math.cos(h.heading);

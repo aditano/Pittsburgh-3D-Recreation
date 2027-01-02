@@ -2674,10 +2674,13 @@ export function buildArticulatedBuilding(opts) {
 
   const wall = new Builder({ pins: true, indexed });
   const trim = new Builder({ pins: true, indexed });
+  // Distant stand-in: the same massing without mouldings, piers or plant.
+  const proxy = facade && !lm && det > 0 ? new Builder({ pins: true, indexed }) : null;
 
   let floorY = baseY;
   let baseTop = baseY;
   let lot = raw;
+  let farGeom = null;
   const finish = (roofRing, roofY) => {
     const wallGeom = wall.geometry();
     const trimGeom = trim.geometry();
@@ -2685,6 +2688,10 @@ export function buildArticulatedBuilding(opts) {
       const o = { grid, seed: s, baseY, floorY, floorH, windowW, ground: facade.ground, frontage: facade.frontage };
       if (wallGeom) applyFaceAttributes(wallGeom, wall, o);
       if (trimGeom) applyFaceAttributes(trimGeom, trim, o);
+      if (proxy) {
+        farGeom = proxy.geometry();
+        if (farGeom) applyFaceAttributes(farGeom, proxy, { ...o, ground: () => -1000, frontage: () => 0 });
+      }
     } else {
       if (wallGeom) applyArchitectureUVs(wallGeom, wall, floorH, windowW, baseY, grid);
       if (trimGeom) applyArchitectureUVs(trimGeom, trim, floorH, windowW, baseY, grid);
@@ -2695,6 +2702,7 @@ export function buildArticulatedBuilding(opts) {
       landmark: !!lm,
       wall: wallGeom,
       trim: trimGeom,
+      far: farGeom,
       tier: det,
       triangles: wall.triangles + trim.triangles,
       roofRing,
@@ -2770,6 +2778,7 @@ export function buildArticulatedBuilding(opts) {
     const pitched = t.top && prog.roof.form !== 'flat';
     const ty1 = baseY + t.y1 - (pitched ? prog.roof.rise : 0);
     if (ty1 - ty0 < 1.2) {
+      if (proxy) { band(proxy, ring, ty0, ring, baseY + t.y1, null, PIN_NONE); capUp(proxy, ring, baseY + t.y1, null, PIN_DARK); }
       band(wall, ring, ty0, ring, baseY + t.y1, null, PIN_NONE);
       capUp(wall, ring, baseY + t.y1, null, PIN_DARK);
       deck = { ring, y: baseY + t.y1 };
@@ -2791,6 +2800,11 @@ export function buildArticulatedBuilding(opts) {
       emitShaft(wall, trim, shaftRing, sy0, friezeY, p, 0);
       band(trim, shaftRing, friezeY, ring, ty1, null, PIN_STONE);
       deck = emitPitchedRoof(wall, trim, ring, ty1, prog.roof, prog.ang);
+      if (proxy && deck) {
+        band(proxy, ring, ty0, ring, ty1, null, PIN_NONE);
+        band(proxy, ring, ty1, deck.ring, deck.y, null, PIN_DARK);
+        capUp(proxy, deck.ring, deck.y, null, PIN_DARK);
+      }
       if (deck) pitch = { ring, eaveY: ty1 };
       else {
         // the ridge collapsed; fall back to a parapet so the shell stays closed
@@ -2830,6 +2844,12 @@ export function buildArticulatedBuilding(opts) {
     }
 
     const crown = emitCrown(wall, trim, ring, shaftRing, shaftTop, ty1, p, mode, ch, det);
+    if (proxy) {
+      const top = mode === 'cap' ? ty1 : Math.max(shaftTop, ty1 - p.deckDrop * 0.5);
+      band(proxy, ring, ty0, ring, shaftTop, null, PIN_NONE);
+      band(proxy, ring, shaftTop, ring, top, null, PIN_STONE);
+      capUp(proxy, ring, top, null, PIN_DARK);
+    }
     if (t.top) deck = crown;
   }
 

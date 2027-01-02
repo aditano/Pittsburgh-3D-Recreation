@@ -16,6 +16,7 @@ import {createRiverReflections} from './reflections.js';
 import { buildingIndex, createCityLife, createWalker } from './city-life.js';
 import { createTransit } from './transit.js';
 import { createStorefronts } from './storefronts.js';
+import { createBuildingLod } from './building-lod.js';
 import { createDayCycle } from './day-cycle.js';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -70,7 +71,7 @@ const weatherEl = document.getElementById('weather');
 const settingsToggle = document.getElementById('settings-toggle');
 const settingsPanel = document.getElementById('settings');
 
-let cityLife, walker, transit, storefronts, dayCycle, streetDetail, reflections, trees, lampGlows, groundAt;
+let cityLife, walker, transit, storefronts, dayCycle, streetDetail, reflections, trees, lampGlows, groundAt, ground, buildingLod;
 const BENCH = new URLSearchParams(location.search).has('bench');
 installWorldShading();
 const DAY_MODE = true;
@@ -100,7 +101,8 @@ const governor = createFrameGovernor({ apply: () => onResize() });
 if (BENCH) governor.enabled = false;
 
 function targetPixelRatio() {
-  return Math.max(0.4, pixelRatioFor(settings.resolution) * governor.scale);
+  // Supersampling is an explicit choice of sharpness over speed.
+  return Math.max(0.4, pixelRatioFor(settings.resolution) * (settings.resolution > 100 ? 1 : governor.scale));
 }
 
 const scene = new THREE.Scene();
@@ -660,7 +662,7 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
   const lamps = placeLamps(network, yFn, solids, waterIndex);
   const maps = bakeWorldMaps({ buildings: allBuildings, network, yFn, lamps, cell: CONSTRAINED_GPU ? 20 : 10 });
   const cover = bakeCoverMap(WORLD, CONSTRAINED_GPU ? 10 : 5, landcover?.polys || [], data.parks || []);
-  const ground = createGround(yFn, waterIndex, createGroundMaterial(network, cover), { constrained: CONSTRAINED_GPU });
+  ground = createGround(yFn, waterIndex, createGroundMaterial(network, cover), { constrained: CONSTRAINED_GPU });
   scene.add(ground, createHorizon(yFn));
 
   const walkY = (x, z) => yFn(x, z) + CURB_HEIGHT;
@@ -750,7 +752,7 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
       const tier = detailTier(b.f, height);
       const tint = buildingTint(b, cx, cz);
 
-      const { wall, trim, roofRing, roofY } = buildArticulatedBuilding({
+      const { wall, trim, far, roofRing, roofY } = buildArticulatedBuilding({
         footprint: b.f,
         height,
         baseY,
@@ -764,11 +766,13 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
       if (!wall) continue;
 
       tintGeometry(wall, tint);
-      (buckets[family] ||= []).push(wall);
+      const near = [wall];
       if (trim) {
         tintGeometry(trim, trimTint(tint));
-        buckets[family].push(trim);
+        near.push(trim);
       }
+      if (far) tintGeometry(far, tint);
+      (buckets[family] ||= []).push({ x: cx, z: cz, near, far: far ? [far] : near });
 
       if (tier > 0) {
         const roof = buildRoofscape({
@@ -781,7 +785,7 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
           roofRing,
           roofY,
         });
-        if (roof) roofGeoms.push(roof);
+        if (roof) roofGeoms.push({ x: cx, z: cz, geom: roof, weight: height });
       }
 
       if (!afloat) roofSubjects.push(b);
@@ -817,6 +821,9 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
    * wall.
    */
   let fabricCount = 0;
+  const fabricBuckets = {};
+  // Too small to read in the river, so the reflection pass skips them.
+  const unreflected = [];
   if (fabric?.buildings?.length) {
     for (const b of fabric.buildings) {
       if (!b.f || b.f.length < 4) continue;
@@ -847,7 +854,8 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
         if (!wall) continue;
 
         tintGeometry(wall, buildingTint(b, ...footprintCentroid(b.f)));
-        (buckets[family] ||= []).push(wall);
+        const [fx, fz] = b.f[0];
+        (fabricBuckets[family] ||= []).push({ x: fx, z: fz, geom: wall, weight: height * height * footprintArea(b.f) });
         fabricCount += 1;
       } catch {
         /* skip degenerate */
@@ -855,42 +863,23 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
     }
   }
 
-  // Merge per map cell so off-screen districts are culled.
-  function addChunks(geoms, mat, cell = 1600) {
-    const cells = new Map();
-    for (const g of geoms) {
-      const a = g.attributes.position.array;
-      const k = Math.floor(a[0] / cell) * 1000 + Math.floor(a[2] / cell);
-      const list = cells.get(k);
-      if (list) list.push(g);
-      else cells.set(k, [g]);
-    }
-    for (const list of cells.values()) {
-      const merged = mergeGeometries(list, false);
-      if (!merged) continue;
-      const mesh = new THREE.Mesh(merged, mat);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.matrixAutoUpdate = false;
-      scene.add(mesh);
-      for (const g of list) g.dispose();
-    }
+  buildingLod = createBuildingLod();
+  scene.add(buildingLod.root);
+  // Rare families get one city-wide batch so they cost a single draw call.
+  const cellFor = (items, size) => (items.length < 600 ? 1e6 : size);
+  for (const [name, items] of Object.entries(buckets)) {
+    if (materials.families[name]) buildingLod.addSwapped(items, materials.families[name].mat, { size: cellFor(items, 1600), range: CONSTRAINED_GPU ? 600 : 1100 });
   }
-
-  for (const [name, geoms] of Object.entries(buckets)) {
-    if (!materials.families[name]) continue;
-    addChunks(geoms, materials.families[name].mat);
+  for (const [name, items] of Object.entries(fabricBuckets)) {
+    buildingLod.addThinned(items, materials.families[name].mat, { size: cellFor(items, 2000), range: CONSTRAINED_GPU ? 1500 : 2600, keep: 0.35 });
   }
-
-  // The roofscapes were being generated and dropped: a quarter of a million
-  // triangles of overruns, plant, cooling towers and parapets built on every
-  // load and never merged into the scene. From a flyover, which is the angle
-  // this city is mostly seen from, that left every roof a bare slab, and a bare
-  // slab is most of what makes a building read as a box.
-  if (roofGeoms.length) addChunks(roofGeoms, createRoofscapeMaterial({ dayMode: DAY_MODE }));
+  // Overruns, plant and parapets; sub-pixel beyond a couple of kilometres.
+  if (roofGeoms.length) buildingLod.addThinned(roofGeoms, createRoofscapeMaterial({ dayMode: DAY_MODE }), { size: 2000, range: 900, keep: 0.3, limit: 2200 });
 
   scene.add(buildLandmarkMeshes(data.buildings, yFn, waterIndex, data.pointPark, waterCull));
-  scene.add(buildRooftopDetails(roofSubjects, yFn));
+  const roofDetails = buildRooftopDetails(roofSubjects, yFn);
+  scene.add(roofDetails);
+  unreflected.push(roofDetails);
   scene.add(buildOverpasses(network, data.bridges || [], yFn, waterIndex));
 
   const bridgeGroup = buildBridges(data.bridges || [], {
@@ -930,13 +919,13 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
   if(transitData)transit=createTransit(transitData,scene,yFn,focusAt);
   else document.getElementById('transit-info').textContent='Transit data unavailable. Reload to try again.';
   if(businessData)storefronts=createStorefronts(businessData,data.buildings,yFn,scene,walkAt);
-  dayCycle=createDayCycle({sky,scene,sun,hemi,fill,renderer,waterUniforms:materials.waterUniforms,sunDir:SUN_DIR,materials,camera,groundAt:yFn},()=>settings.weather,setWeather);
+  dayCycle=createDayCycle({sky,scene,sun,hemi,fill,renderer,waterUniforms:materials.waterUniforms,sunDir:SUN_DIR,materials,camera,groundAt:yFn,lamps:[streetDetail.lampMaterial]},()=>settings.weather,setWeather);
   scene.traverse((o) => {
     for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) adoptMaterial(m);
   });
   reflections = createRiverReflections(renderer, scene, camera, materials.waterUniforms, materials.waterMat,
-    [weatherFx.root, transit?.root, cityLife.root, streetDetail.root, ...LABELS.map((l) => l.line)],
-    waterVisibility(waterIndex));
+    [weatherFx.root, transit?.root, cityLife.root, streetDetail.root, cityLife.signals.root, storefronts?.root, ...unreflected, ...LABELS.map((l) => l.line)],
+    waterVisibility(waterIndex), (on) => buildingLod.setCheap(on));
   document.getElementById('street-life').addEventListener('change',e=>{cityLife.root.visible=e.target.checked;});
   const total = buildingCount + fabricCount;
   layersEl.textContent = `buildings ${total.toLocaleString()} · live`;
@@ -1114,11 +1103,15 @@ function updateView(force) {
     camera.getWorldDirection(lookDir);
     focus.copy(cam).addScaledVector(lookDir, 120);
   } else focus.copy(controls.target);
-  cityLife.setFocus(focus, force);
+  cityLife.setFocus(focus, force, camera);
+  ground.userData.update(cam, force);
+  cityLife.signals.root.visible = cam.y - below < 400;
+  if (storefronts) for (const g of storefronts.root.children) g.visible = g.position.distanceToSquared(cam) < 900 * 900;
+  buildingLod.update(cam, force);
   const changed = trees.update(cam, below) | streetDetail.update(cam, below, force);
   if (changed) shadowStale = shadowStale || 1;
   // Coalesce shadow refreshes while tiles stream in.
-  if (shadowStale && (force || ++shadowStale > 20)) { shadows.invalidate(); shadowStale = 0; }
+  if (shadowStale && (force || ++shadowStale > 20)) { shadows.invalidate(true); shadowStale = 0; }
   shadows.update(camera, walker?.active ? cam : controls.target, viewDist, SUN_DIR, force);
 }
 

@@ -340,6 +340,10 @@ export function createWaterMaterial({ dayMode = true } = {}) {
            float radius=length(f),ring=sin((radius-age*.65)*48.0)*exp(-abs(radius-age*.65)*24.0)*(1.0-age);
            rField.slope+=normalize(f+vec2(.001))*ring*.025*fineWeight;
          }
+         // Drone footage shows a calm, silty surface; calm the broad swell.
+         rField.slope *= 0.55;
+         rField.chop *= 0.5;
+         rField.shade = 0.5 + (rField.shade - 0.5) * 0.5;
          vec3 rNormalW = normalize(vec3(
            -(rField.slope.x * rFlow.x + rField.slope.y * rAcross.x),
            1.0,
@@ -411,10 +415,13 @@ export function createWaterMaterial({ dayMode = true } = {}) {
            if(uReflectionMix>.5){
              vec4 projected=uReflectionMatrix*vec4(vWorldPos,1.0);
              vec2 uv=projected.xy/projected.w;
-             uv+=rField.slope*.08;
+             uv+=rField.slope*.06;
              float edge=smoothstep(0.0,.02,uv.x)*smoothstep(0.0,.02,uv.y)*smoothstep(0.0,.02,1.0-uv.x)*smoothstep(0.0,.02,1.0-uv.y);
-             vec3 captured=min(sampleRiverReflection(uv),vec3(12.0));
-             reflected=mix(reflected,captured,edge*.8);
+             // Ripples stretch reflections toward the viewer.
+             vec3 captured=min(sampleRiverReflection(uv),vec3(12.0))*.4;
+             captured+=min(texture2D(uReflection,clamp(uv+vec2(0.0,.012),vec2(.001),vec2(.999))).rgb,vec3(12.0))*.3;
+             captured+=min(texture2D(uReflection,clamp(uv-vec2(0.0,.012),vec2(.001),vec2(.999))).rgb,vec3(12.0))*.3;
+             reflected=mix(reflected,captured,edge*mix(.85,.55,uWaterDay));
            }
            reflectedLight.indirectSpecular = reflected * fres;
          }

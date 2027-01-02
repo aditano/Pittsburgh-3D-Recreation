@@ -26,7 +26,7 @@ export function describeLive(live) {
 }
 
 export function createDayCycle(ctx, getWeather, setWeather, {fetchLive = fetchLiveConditions, now = () => new Date()} = {}) {
-  const lamps = [];
+  const lamps = [...(ctx.lamps || [])];
   ctx.scene.traverse((o) => {
     if (o.material?.userData?.cityLamp) lamps.push(o.material);
   });
@@ -132,11 +132,11 @@ export function createDayCycle(ctx, getWeather, setWeather, {fetchLive = fetchLi
     const precip = look.precip > 0;
     const target = {
       cloud: c ? c.cloud : look.cloud,
-      haze: c ? THREE.MathUtils.clamp(2.4 / Math.max(400, c.visibility), 0.00008, 0.0025) : look.haze,
+      haze: c ? THREE.MathUtils.clamp(look.haze * (1 + 3000 / Math.max(400, c.visibility)) - 0.00002, look.haze, 0.0025) : look.haze,
       wet: c && weatherSeen === 'rain' ? 0.6 + 0.4 * intensity : look.wet,
       snow: c && weatherSeen === 'snow' ? 0.55 + 0.45 * intensity : look.snowCover,
       rain: weatherSeen === 'rain' ? Math.max(0.3, intensity) : 0,
-      grey: weatherSeen === 'sunny' ? 0 : weatherSeen === 'cloudy' ? 0.75 : 1,
+      grey: weatherSeen === 'sunny' ? (c ? ss(0.4, 0.8, c.cloud) * 0.4 : 0) : weatherSeen === 'cloudy' ? (c ? 0.45 + 0.4 * ss(0.6, 1, c.cloud) : 0.75) : 1,
       sun: look.sun / sunny.sun,
     };
     if (c) world.uWind.value.set(c.wind[0], c.wind[1]).clampLength(0.5, 9);

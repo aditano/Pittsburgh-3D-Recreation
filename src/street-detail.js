@@ -295,13 +295,61 @@ export function createStreetDetail({ network, yFn, blocked, lamps, fronts, const
     }
 
     const g = new THREE.Group();
+    // Bake every prop in the tile into one mesh per material.
+    const batches = new Map();
     for (const [kind, it] of Object.entries(items)) {
-      const [geo, mat, cast] = kinds[kind];
-      const m = new THREE.InstancedMesh(geo, mat, it.m.length / 16);
-      m.instanceMatrix.array.set(it.m);
-      if (it.c.length) m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(it.c), 3);
-      m.castShadow = cast && !constrained; m.receiveShadow = kind !== 'shadow';
-      m.computeBoundingSphere();
+      const [geo, mat] = kinds[kind];
+      const key = mat === tinted ? solid : mat === cm.trim ? cm.body : mat;
+      let b = batches.get(key);
+      if (!b) batches.set(key, (b = { list: [], nv: 0, ni: 0 }));
+      const src = geo.userData.flat || (geo.userData.flat = {
+        p: geo.attributes.position.array, n: geo.attributes.normal.array,
+        c: geo.attributes.color?.array, uv: geo.attributes.uv?.array,
+        i: geo.index ? geo.index.array : Uint32Array.from({ length: geo.attributes.position.count }, (_, k) => k),
+      });
+      const count = it.m.length / 16;
+      b.list.push([src, it, count]);
+      b.nv += (src.p.length / 3) * count; b.ni += src.i.length * count;
+    }
+    for (const [mat, b] of batches) {
+      const P = new Float32Array(b.nv * 3), N = new Float32Array(b.nv * 3), C = new Float32Array(b.nv * 3), U = new Float32Array(b.nv * 2), I = new Uint32Array(b.ni);
+      let vo = 0, io = 0;
+      for (const [src, it, count] of b.list) {
+        const nv = src.p.length / 3;
+        for (let k = 0; k < count; k++) {
+          const e = it.m, q = k * 16;
+          const cr = it.c.length ? it.c[k * 3] : 1, cg = it.c.length ? it.c[k * 3 + 1] : 1, cb = it.c.length ? it.c[k * 3 + 2] : 1;
+          // Inverse squared scale keeps normals right under non-uniform scale.
+          const s0 = 1 / (e[q] ** 2 + e[q + 1] ** 2 + e[q + 2] ** 2), s1 = 1 / (e[q + 4] ** 2 + e[q + 5] ** 2 + e[q + 6] ** 2), s2 = 1 / (e[q + 8] ** 2 + e[q + 9] ** 2 + e[q + 10] ** 2);
+          for (let v = 0; v < nv; v++) {
+            const a = v * 3, o = (vo + v) * 3;
+            const x = src.p[a], y = src.p[a + 1], z = src.p[a + 2];
+            P[o] = e[q] * x + e[q + 4] * y + e[q + 8] * z + e[q + 12];
+            P[o + 1] = e[q + 1] * x + e[q + 5] * y + e[q + 9] * z + e[q + 13];
+            P[o + 2] = e[q + 2] * x + e[q + 6] * y + e[q + 10] * z + e[q + 14];
+            const nx = src.n[a] * s0, ny = src.n[a + 1] * s1, nz = src.n[a + 2] * s2;
+            N[o] = e[q] * nx + e[q + 4] * ny + e[q + 8] * nz;
+            N[o + 1] = e[q + 1] * nx + e[q + 5] * ny + e[q + 9] * nz;
+            N[o + 2] = e[q + 2] * nx + e[q + 6] * ny + e[q + 10] * nz;
+            if (src.c) { C[o] = src.c[a] * cr; C[o + 1] = src.c[a + 1] * cg; C[o + 2] = src.c[a + 2] * cb; }
+            if (src.uv) { U[(vo + v) * 2] = src.uv[v * 2]; U[(vo + v) * 2 + 1] = src.uv[v * 2 + 1]; }
+          }
+          for (let t = 0; t < src.i.length; t++) I[io++] = src.i[t] + vo;
+          vo += nv;
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(C, 3));
+      if (mat === shadowMat) geo.setAttribute('uv', new THREE.BufferAttribute(U, 2));
+      geo.setIndex(new THREE.BufferAttribute(I, 1));
+      geo.computeBoundingSphere();
+      const m = new THREE.Mesh(geo, mat);
+      m.castShadow = !constrained && (mat === solid || mat === cm.body);
+      m.receiveShadow = mat !== shadowMat;
+      m.userData.own = true;
+      m.matrixAutoUpdate = false;
       g.add(m);
     }
     if (kerb.length) {
@@ -316,13 +364,14 @@ export function createStreetDetail({ network, yFn, blocked, lamps, fronts, const
   }
 
   const live = new Map();
-  const R = constrained ? 200 : 300;
+  const R = constrained ? 160 : 240;
   return {
     root,
+    lampMaterial: bulb,
     /** Returns true when tiles changed. */
     update(cam, groundY, all = false) {
       let changed = false;
-      const near = cam.y - groundY < 260;
+      const near = cam.y - groundY < 200;
       const want = new Set();
       if (near) {
         const ci = Math.floor(cam.x / TILE), cj = Math.floor(cam.z / TILE), n = Math.ceil(R / TILE);

@@ -192,7 +192,7 @@ float gRoad = 1e3, gWalkD = 1e3, gOther = 1e3;
 int gBest = -1;
 float gBestD = 1e3;
 vec2 gCell = floor((gP - uRoadRect.xy) * uRoadRect.z);
-if (gCell.x >= 0.0 && gCell.y >= 0.0 && gCell.x < uRoadDim.x && gCell.y < uRoadDim.y && gPxMin < 12.0) {
+if (gCell.x >= 0.0 && gCell.y >= 0.0 && gCell.x < uRoadDim.x && gCell.y < uRoadDim.y && gPxMin < 8.0) {
   vec2 cellInfo = texelFetch(uRoadGrid, ivec2(gCell), 0).rg;
   int start = int(cellInfo.x + 0.5), count = int(cellInfo.y + 0.5);
   float curId = -1.0, curD = 1e3, curWalk = 1e3;
@@ -202,10 +202,11 @@ if (gCell.x >= 0.0 && gCell.y >= 0.0 && gCell.x < uRoadDim.x && gCell.y < uRoadD
     if (i >= count) break;
     int si = gList(start + i);
     vec4 A = gSeg(si, 0), B = gSeg(si, 1);
-    float id = gSeg(si, 3).x;
     vec2 pa = gP - A.xy, ba = A.zw - A.xy;
     float t = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
     float d = length(pa - ba * t) - B.x;
+    if (d > B.y + 7.0) continue;
+    float id = gSeg(si, 3).x;
     if (id != curId) {
       if (curId >= 0.0) gRoad = gSmin(gRoad, curD, ${FILLET.toFixed(1)});
       curId = id; curD = 1e3;
@@ -280,7 +281,7 @@ if (gBest >= 0) {
     float patchM = step(0.86, ph) * gBand(pf.x, 0.1, 0.5 + ph * 0.4, pxA / 7.0) * gBand(pf.y, 0.15, 0.85, pxL / 3.1);
     asph *= 1.0 - 0.28 * patchM * detail;
     float crack = 1.0 - smoothstep(0.0, 0.012 + gPx * 0.02, abs(gN2.r - 0.5));
-    asph *= 1.0 - crack * 0.35 * (1.0 - smoothstep(0.02, 0.12, gPxMin)) * step(0.45, gN1.b);
+    asph *= 1.0 - crack * 0.2 * (1.0 - smoothstep(0.02, 0.08, gPxMin)) * smoothstep(0.62, 0.7, gN1.b);
     // Gutter grime.
     asph *= mix(0.72, 1.0, smoothstep(0.0, 0.7, -gRoad));
     if (gFlag(fl, 8.0)) asph = gBricks(vec2(lat, along), vec2(0.24, 0.13), vec3(0.17, 0.10, 0.075), gPxMin);
@@ -412,69 +413,103 @@ export function createGroundMaterial(network, cover) {
   });
 }
 
+function terrainGeometry(heightFn, waterIndex, x0, z0, w, d, step) {
+  const nx = Math.ceil(w / step), nz = Math.ceil(d / step);
+  const sx = w / nx, sz = d / nz;
+  const n = (nx + 1) * (nz + 1), rim = 2 * (nx + nz) + 4;
+  const pos = new Float32Array((n + rim) * 3), nor = new Float32Array((n + rim) * 3), bank = new Float32Array(n + rim);
+  const hs = new Float32Array((nx + 3) * (nz + 3));
+  for (let j = -1; j <= nz + 1; j++) for (let i = -1; i <= nx + 1; i++) hs[(j + 1) * (nx + 3) + i + 1] = heightFn(x0 + i * sx, z0 + j * sz);
+  for (let j = 0; j <= nz; j++) {
+    for (let i = 0; i <= nx; i++) {
+      const v = j * (nx + 1) + i, h = (j + 1) * (nx + 3) + i + 1;
+      const x = x0 + i * sx, z = z0 + j * sz;
+      pos[v * 3] = x; pos[v * 3 + 1] = hs[h]; pos[v * 3 + 2] = z;
+      const gx = (hs[h - 1] - hs[h + 1]) / (2 * sx), gz = (hs[h - nx - 3] - hs[h + nx + 3]) / (2 * sz);
+      const l = Math.hypot(gx, 1, gz);
+      nor[v * 3] = gx / l; nor[v * 3 + 1] = 1 / l; nor[v * 3 + 2] = gz / l;
+      bank[v] = waterIndex.inside(x, z) ? 1 : waterIndex.bankStrength(x, z);
+    }
+  }
+  const idx = new Uint32Array(nx * nz * 6 + rim * 12);
+  let o = 0;
+  const tri = (a, b, c) => { idx[o++] = a; idx[o++] = b; idx[o++] = c; };
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+    const a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1, e = c + 1;
+    tri(a, c, b); tri(b, c, e);
+  }
+  // Skirts hide cracks between chunks of different resolution.
+  let next = n;
+  const skirt = (count, at) => {
+    let prev = -1, pv = -1;
+    for (let k = 0; k <= count; k++) {
+      const v = at(k), s = next++;
+      pos.set([pos[v * 3], pos[v * 3 + 1] - 15, pos[v * 3 + 2]], s * 3);
+      nor.set(nor.subarray(v * 3, v * 3 + 3), s * 3);
+      bank[s] = bank[v];
+      if (prev >= 0) { tri(prev, s, pv); tri(pv, s, v); tri(prev, pv, s); tri(pv, v, s); }
+      prev = s; pv = v;
+    }
+  };
+  skirt(nx, (i) => i); skirt(nx, (i) => nz * (nx + 1) + i);
+  skirt(nz, (j) => j * (nx + 1)); skirt(nz, (j) => j * (nx + 1) + nx);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  g.setAttribute('bank', new THREE.BufferAttribute(bank, 1));
+  g.setIndex(new THREE.BufferAttribute(idx.subarray(0, o), 1));
+  g.computeBoundingSphere();
+  return g;
+}
+
 /**
- * Terrain in frustum-culled chunks. Heights come from one function so that
- * everything placed with the same function sits exactly on the surface.
+ * Terrain in frustum-culled chunks. Chunks near the camera use the full 10 m
+ * grid, built on demand; the rest use a coarser one.
  */
 export function createGround(heightFn, waterIndex, material, { constrained = false } = {}) {
   const group = new THREE.Group();
   group.name = 'ground';
-  const CH = 1600;
+  const CH = 2000, chunks = [];
+  const addChunk = (x0, z0, w, d, step) => {
+    const coarse = terrainGeometry(heightFn, waterIndex, x0, z0, w, d, step * (constrained ? 1.6 : 1));
+    const m = new THREE.Mesh(coarse, material);
+    m.receiveShadow = true;
+    m.matrixAutoUpdate = false;
+    group.add(m);
+    chunks.push({ m, coarse, fine: null, x0, z0, w, d, used: 0 });
+  };
   for (let z0 = WORLD.minZ; z0 < WORLD.minZ + WORLD.d; z0 += CH) {
     for (let x0 = WORLD.minX; x0 < WORLD.minX + WORLD.w; x0 += CH) {
       const w = Math.min(CH, WORLD.minX + WORLD.w - x0), d = Math.min(CH, WORLD.minZ + WORLD.d - z0);
-      const core = x0 + w > -2400 && x0 < 5600 && z0 + d > -3000 && z0 < 2200;
-      const step = core ? (constrained ? 20 : 10) : constrained ? 40 : 25;
-      const nx = Math.ceil(w / step), nz = Math.ceil(d / step);
-      const sx = w / nx, sz = d / nz;
-      const n = (nx + 1) * (nz + 1);
-      const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), bank = new Float32Array(n);
-      const hs = new Float32Array((nx + 3) * (nz + 3));
-      for (let j = -1; j <= nz + 1; j++) for (let i = -1; i <= nx + 1; i++) hs[(j + 1) * (nx + 3) + i + 1] = heightFn(x0 + i * sx, z0 + j * sz);
-      for (let j = 0; j <= nz; j++) {
-        for (let i = 0; i <= nx; i++) {
-          const v = j * (nx + 1) + i, h = (j + 1) * (nx + 3) + i + 1;
-          const x = x0 + i * sx, z = z0 + j * sz;
-          pos[v * 3] = x; pos[v * 3 + 1] = hs[h]; pos[v * 3 + 2] = z;
-          const gx = (hs[h - 1] - hs[h + 1]) / (2 * sx), gz = (hs[h - nx - 3] - hs[h + nx + 3]) / (2 * sz);
-          const l = Math.hypot(gx, 1, gz);
-          nor[v * 3] = gx / l; nor[v * 3 + 1] = 1 / l; nor[v * 3 + 2] = gz / l;
-          bank[v] = waterIndex.inside(x, z) ? 1 : waterIndex.bankStrength(x, z);
-        }
-      }
-      const idx = [];
-      for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-        const a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1, e = c + 1;
-        idx.push(a, c, b, b, c, e);
-      }
-      // Skirts hide cracks between chunks of different resolution.
-      const P = Array.from(pos), N = Array.from(nor), K = Array.from(bank);
-      const skirt = (list) => {
-        let prev = -1;
-        for (const v of list) {
-          const s = P.length / 3;
-          P.push(pos[v * 3], pos[v * 3 + 1] - 12, pos[v * 3 + 2]);
-          N.push(nor[v * 3], nor[v * 3 + 1], nor[v * 3 + 2]);
-          K.push(bank[v]);
-          if (prev >= 0) idx.push(prev - 0, s, list.pv, list.pv, s, v, prev, list.pv, s, list.pv, v, s);
-          prev = s; list.pv = v;
-        }
-      };
-      const row = (j) => Array.from({ length: nx + 1 }, (_, i) => j * (nx + 1) + i);
-      const col = (i) => Array.from({ length: nz + 1 }, (_, j) => j * (nx + 1) + i);
-      skirt(row(0)); skirt(row(nz)); skirt(col(0)); skirt(col(nx));
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
-      g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
-      g.setAttribute('bank', new THREE.Float32BufferAttribute(K, 1));
-      g.setIndex(idx);
-      g.computeBoundingSphere();
-      const m = new THREE.Mesh(g, material);
-      m.receiveShadow = true;
-      m.matrixAutoUpdate = false;
-      group.add(m);
+      if (x0 + w > -2400 && x0 < 5600 && z0 + d > -3000 && z0 < 2200) {
+        for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) addChunk(x0 + (i * w) / 2, z0 + (j * d) / 2, w / 2, d / 2, 25);
+      } else addChunk(x0, z0, w, d, 50);
     }
   }
+  const last = new THREE.Vector3(1e9, 0, 0);
+  let pending = false, clock = 0;
+  group.userData.update = (cam, all = false) => {
+    if (!pending && last.distanceToSquared(cam) < 1600) return;
+    last.copy(cam);
+    clock++;
+    pending = false;
+    let budget = all ? 99 : 1;
+    for (const c of chunks) {
+      const dx = Math.max(c.x0 - cam.x, 0, cam.x - c.x0 - c.w), dz = Math.max(c.z0 - cam.z, 0, cam.z - c.z0 - c.d);
+      const dist = Math.hypot(dx, dz, Math.max(0, cam.y - 100));
+      if (dist < (constrained ? 350 : 600)) {
+        c.used = clock;
+        if (!c.fine) {
+          if (budget-- <= 0) { pending = true; continue; }
+          c.fine = terrainGeometry(heightFn, waterIndex, c.x0, c.z0, c.w, c.d, (constrained ? 20 : 10) * (c.w > 1000 ? 2 : 1));
+        }
+        c.m.geometry = c.fine;
+      } else if (dist > (constrained ? 450 : 750)) {
+        c.m.geometry = c.coarse;
+        if (c.fine && clock - c.used > 20) { c.fine.dispose(); c.fine = null; }
+      }
+    }
+  };
   return group;
 }
 

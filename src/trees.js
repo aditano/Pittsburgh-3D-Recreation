@@ -14,7 +14,7 @@ function rng(seed) {
   return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
 }
 
-const TILE = 1000;
+const TILE = 2000;
 const NEAR = 170;
 
 /** Decide where trees go. Returns a flat array [x, y, z, radius, height, r, g, b]. */
@@ -216,6 +216,8 @@ export function createTrees(trees, { constrained = false } = {}) {
   const rnd = rng(5);
   const far = [];
   for (const list of tiles.values()) {
+    // Shuffle so that drawing a prefix thins the tile evenly.
+    for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
     const nv = list.length * verts.length;
     const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), col = new Float32Array(nv * 3), cen = new Float32Array(nv * 3);
     const ind = new Uint32Array(list.length * idx.length);
@@ -241,12 +243,13 @@ export function createTrees(trees, { constrained = false } = {}) {
     g.setAttribute('aCentre', new THREE.BufferAttribute(cen, 3));
     g.setIndex(new THREE.BufferAttribute(ind, 1));
     g.computeBoundingSphere();
+    g.computeBoundingBox();
     const m = new THREE.Mesh(g, farMat);
     m.castShadow = !constrained; m.receiveShadow = true; m.matrixAutoUpdate = false;
     root.add(m); far.push(m);
   }
 
-  const MAX = constrained ? 250 : 700;
+  const MAX = constrained ? 200 : 500;
   const leafMat = extendMaterial(new THREE.MeshStandardMaterial({ map: leafTexture(), alphaTest: 0.45, side: THREE.DoubleSide, vertexColors: true, roughness: 0.9 }), {
     ...FOLIAGE, key: 'leaves',
     color: `vec4 tn2 = texture2D(uNoise, vWPos.zy * 0.31 + vWPos.x * 0.2);
@@ -261,12 +264,20 @@ export function createTrees(trees, { constrained = false } = {}) {
   const trunks = new THREE.InstancedMesh(trunkGeometry(), new THREE.MeshStandardMaterial({ color: 0x4a4038, roughness: 1 }), MAX);
   for (const m of [crowns, trunks]) { m.count = 0; m.frustumCulled = false; m.castShadow = m.receiveShadow = true; root.add(m); }
   crowns.setColorAt(0, new THREE.Color());
-  const d = new THREE.Object3D(), last = new THREE.Vector3(1e9, 0, 0);
+  const d = new THREE.Object3D(), last = new THREE.Vector3(1e9, 0, 0), thinnedAt = last.clone();
   const range = constrained ? 110 : NEAR;
   return {
     root, count, far,
     /** Returns true when the near set changed. */
     update(cam, groundY) {
+      if (thinnedAt.distanceToSquared(cam) > 2500) {
+        thinnedAt.copy(cam);
+        for (const m of far) {
+          const d = m.geometry.boundingBox.distanceToPoint(cam), n = m.geometry.index.count / idx.length;
+          const share = d < 1500 ? 1 : d < 3000 ? 0.5 : 0.25;
+          m.geometry.setDrawRange(0, Math.ceil(n * share) * idx.length);
+        }
+      }
       const low = cam.y - groundY < range;
       if (!low) {
         if (!crowns.count) return false;

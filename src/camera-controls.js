@@ -40,21 +40,26 @@ export function useGroundPan(controls) {
  * and back up slowly, with a lockout so it cannot oscillate.
  */
 export function createFrameGovernor({ apply, min = 0.6, target = 1000 / 60 }) {
-  let scale = 1, acc = 0, n = 0, good = 0, hold = 0, enabled = true, ceiling = 1, sinceDrop = 1e9;
+  let scale = 1, acc = 0, n = 0, good = 0, hold = 0, enabled = true, ceiling = 1, sinceDrop = 1e9, before = 0, stuck = false;
   return {
     get scale() { return scale; },
     set enabled(v) { enabled = v; if (!v && scale !== 1) { scale = 1; apply(1); } },
     get enabled() { return enabled; },
-    reset() { scale = 1; ceiling = 1; acc = n = good = hold = 0; },
+    reset() { scale = 1; ceiling = 1; acc = n = good = hold = before = 0; stuck = false; },
     frame(ms) {
-      if (!enabled || ms > 250 || ms <= 0) return;
+      if (!enabled || stuck || ms > 250 || ms <= 0) return;
       sinceDrop += ms;
       if (hold > 0) { hold -= ms; return; }
       acc += ms; n++;
       if (acc < 1000) return;
       const avg = acc / n;
       acc = n = 0;
-      if (avg > target * 1.12 && scale > min) {
+      if (scale <= min && avg > target * 1.12 && avg > before * 0.92) {
+        // Fewer pixels bought nothing: the limit is the CPU or a capped
+        // display, so give the sharpness back.
+        stuck = true; scale = 1; apply(1);
+      } else if (avg > target * 1.12 && scale > min) {
+        if (scale === 1) before = avg;
         // A drop soon after a rise means that level is out of reach.
         if (sinceDrop < 0) ceiling = scale - 0.05;
         scale = Math.max(min, +(scale - (avg > target * 1.5 ? 0.15 : 0.08)).toFixed(2));

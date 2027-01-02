@@ -264,7 +264,7 @@ if ((fIsBase || fKind < 0.5) && fH > -50.0) {
         c *= 1.0 - 0.35 * smoothstep(4.1, 4.3, fH);
       }
       float open = lobby ? 1.0 : step(0.18, fract(hs * 5.1));
-      vec3 room = fDist < 220.0 ? fRoom(vec2(w.x, w.y), fRay, vec3(bw, lobby ? 5.0 : 3.6, lobby ? 9.0 : 7.0), lobby ? fSeed : hs, lobby ? 0.0 : 1.0) : vec3(0.4);
+      vec3 room = fDist < 220.0 && g > 0.01 ? fRoom(vec2(w.x, w.y), fRay, vec3(bw, lobby ? 5.0 : 3.6, lobby ? 9.0 : 7.0), lobby ? fSeed : hs, lobby ? 0.0 : 1.0) : vec3(0.4);
       vec3 lightC = lobby ? vec3(1.0, 0.86, 0.66) : mix(vec3(1.0, 0.78, 0.52), vec3(0.9, 0.95, 1.0), step(0.6, fract(hs * 3.9)));
       em += room * lightC * g * mix(0.08, 1.0, open) * ((lobby ? 0.045 : 0.07) + (lobby ? 0.6 : 0.9) * uNight.y);
       c = mix(c, vec3(0.015), g);
@@ -347,11 +347,11 @@ if (fGlass > 0.01) {
   vec3 hit = vWPos + R * (25.0 / max(dot(R, fN), 0.2));
   vec2 rq = vec2(dot(hit, fT) / 3.2, hit.y / 3.8);
   vec2 rf = abs(fract(rq) - 0.5);
-  float rwin = (1.0 - smoothstep(0.15, 0.4, max(rf.x, rf.y))) * (1.0 - smoothstep(0.15, 0.5, fwidth(rq.x)));
-  rwin = 0.5 * rwin + 0.5 * textureLod(uNoise, rq * 0.05, 1.0).g;
+  float rwin = (1.0 - smoothstep(0.1, 0.5, max(rf.x, rf.y))) * (1.0 - smoothstep(0.1, 0.4, fPx / 3.2));
+  rwin = 0.25 * rwin + 0.75 * textureLod(uNoise, rq * vec2(0.03, 0.06), 1.0).g;
   float bld = 1.0 - smoothstep(horizon - 0.05, horizon + 0.1, R.y);
   env += uSunColor * (0.02 + 0.04 * blocks) * sunSide * bld * (1.0 - rwin * 0.6);
-  env *= 1.0 - rwin * bld * 0.35;
+  env *= 1.0 - rwin * bld * 0.25;
   wExtraSpec = env * fReflTint * fres * fGlass;
     totalEmissiveRadiance *= 1.0 - fres * 0.6;
 }
@@ -367,6 +367,8 @@ export function upgradeFacades(families) {
     if (!i) continue;
     delete mat.onBeforeCompile;
     delete mat.customProgramCacheKey;
+    // The shader writes its own emission.
+    mat.emissiveMap = null;
     const punched = i.era === 'punched' || i.era === 'panel';
     const win = punched
       ? [(1 - i.winW) / 2, 1 - i.headDrop - i.winH, (1 + i.winW) / 2, 1 - i.headDrop]

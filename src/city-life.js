@@ -72,7 +72,7 @@ export function createCityLife(data,yFn,waterIndex,scene,constrained,streetData=
   for(const s of segments){const outgoing=junctions.get(nodeKey(s.b))||[];s.next=outgoing.filter(n=>nodeKey(n.b)!==nodeKey(s.a));s.reverse=outgoing.find(n=>nodeKey(n.b)===nodeKey(s.a));}
   const signals=createSignals(streetData?.signals,segments,yFn,scene,street);
   const root=new THREE.Group();scene.add(root);
-  const count=Math.min(constrained?160:540,segments.length),dummy=new THREE.Object3D();
+  const count=Math.min(constrained?160:street?360:540,segments.length),dummy=new THREE.Object3D();
   const walkable=street?segments.filter(s=>!s.fast):segments;
   const agents=Array.from({length:count},(_,i)=>({s:segments[(i*47)%segments.length],d:(i*.618%1),speed:6+i%7,velocity:0,seed:i*17+3,hops:0,lane:i%3}));
   const people=[];for(let i=0;i<(street?(constrained?60:220):(constrained?35:100));i++){
@@ -143,7 +143,7 @@ export function createCityLife(data,yFn,waterIndex,scene,constrained,streetData=
     return samplePath(a.s.path,a.d*a.s.length);}
   const walkY=street?(x,z)=>yFn(x,z)+street.lift(x,z):yFn;
   return {segments,root,signals,nearest:(x,z)=>nearestSegment(x,z,walkable.length?walkable:segments),
-  setFocus(v,force=false){focus=v;if(force)populate(true);},
+  setFocus(v,force=false,cam=null){focus=v;if(cam)crowd.setCamera(cam);if(force)populate(true);},
   update(dt,time,night){
     signals.update(time);
     populate(false);
@@ -161,7 +161,7 @@ export function createCityLife(data,yFn,waterIndex,scene,constrained,streetData=
         if(a.seg!==a.s){a.ex=a.x-x;a.ez=a.z-z;}
         a.ex*=1-k;a.ez*=1-k;a.h+=Math.atan2(Math.sin(p.heading-a.h),Math.cos(p.heading-a.h))*k;}
       a.seg=a.s;a.x=x+a.ex;a.z=z+a.ez;
-      if(focus&&Math.hypot(a.x-focus.x,a.z-focus.z)>1400)return;
+      if(focus&&Math.hypot(a.x-focus.x,a.z-focus.z)>1000)return;
       const fx=Math.sin(a.h)*1.4,fz=Math.cos(a.h)*1.4,y0=yFn(a.x-fx,a.z-fz),y1=yFn(a.x+fx,a.z+fz);
       dummy.position.set(a.x,(y0+y1)/2,a.z);dummy.rotation.set(-Math.atan2(y1-y0,2.8),a.h,0);dummy.scale.set(1,1,1);dummy.updateMatrix();
       crowd.car(i,dummy.matrix);
@@ -171,8 +171,9 @@ export function createCityLife(data,yFn,waterIndex,scene,constrained,streetData=
       const wait=pedestrianShouldWait(a.s,distanceToEnd,signals.canPass(a.s,time,distanceToEnd));
       const p=advance(a,wait?0:dt),side=a.s.half!==undefined?a.s.half+Math.min(a.s.walk*.6,1.2+(i%5)*.3):({3:4.7,4:6.2,5:8}[a.s.rank]||5.2),x=p.x+Math.cos(p.heading)*side,z=p.z-Math.sin(p.heading)*side;
       a.moving=!wait;if(a.moving)a.phase+=dt*a.speed*4.2;
+      if(focus&&Math.hypot(x-focus.x,z-focus.z)>350)return;
       a.mesh.visible=!waterIndex.inside(x,z)&&!hits(x,z);a.mesh.position.set(x,walkY(x,z),z);a.mesh.rotation.y=p.heading;a.mesh.userData.gait(a.phase,a.moving);
-      if(!a.mesh.visible||(focus&&Math.hypot(x-focus.x,z-focus.z)>500))return;
+      if(!a.mesh.visible)return;
       dummy.position.copy(a.mesh.position);dummy.rotation.set(0,p.heading,0);dummy.scale.setScalar(.94+(i%7)*.02);dummy.updateMatrix();
       crowd.person(i,dummy.matrix,a.moving?a.phase:0);
     });

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { carGeometries, carLightsGeometry, personGeometry } from './models.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { extendMaterial } from './world-shading.js';
 
 // Real traffic is mostly white, black, grey and silver.
@@ -36,6 +37,17 @@ export function carMaterials() {
   };
 }
 
+/** Two-box stand-in for cars too far away to show detail. */
+function farCarGeometry() {
+  const part = (w, h, l, y, z, c) => {
+    const g = new THREE.BoxGeometry(w, h, l).translate(0, y, z);
+    g.deleteAttribute('uv');
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(c), 3));
+    return g;
+  };
+  return mergeGeometries([part(1.8, 0.75, 4.4, 0.6, 0, 1), part(1.5, 0.5, 2.2, 1.2, -0.3, 0.12)]);
+}
+
 function instanced(geo, mat, n, root) {
   const m = new THREE.InstancedMesh(geo, mat, Math.max(1, n));
   m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -50,6 +62,7 @@ export function createCrowd(root, cars, people) {
   const g = carGeometries(), mats = carMaterials();
   const body = instanced(g.body, mats.body, cars, root);
   const trim = instanced(g.trim, mats.trim, cars, root);
+  const farBody = instanced(farCarGeometry(), mats.body, cars, root);
   const lightMat = new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(4, 4, 4) });
   const lights = instanced(carLightsGeometry(), lightMat, cars, root);
   const beamMat = contactShadowMaterial(0.35);
@@ -93,17 +106,37 @@ export function createCrowd(root, cars, people) {
 
   const paint = CAR_PAINT.map((c) => new THREE.Color(c)), cloth = CLOTHES.map((c) => new THREE.Color(c));
   body.setColorAt(0, paint[0]);
+  farBody.setColorAt(0, paint[0]);
   folk.setColorAt(0, cloth[0]);
   const carMeshes = [body, trim, lights, beam, carShadow];
-  let nc = 0, np = 0;
+  const frustum = new THREE.Frustum(), pm4 = new THREE.Matrix4(), ball = new THREE.Sphere(new THREE.Vector3(), 6);
+  let eye = null;
+  let nc = 0, np = 0, nf = 0;
+  const seen = (x, y, z) => { ball.center.set(x, y, z); return frustum.intersectsSphere(ball); };
   return {
-    begin() { nc = np = 0; },
+    /** With a camera, off-screen instances are skipped and distant cars simplified. */
+    setCamera(cam) {
+      eye = cam.position;
+      frustum.setFromProjectionMatrix(pm4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    },
+    begin() { nc = np = nf = 0; },
     car(i, m) {
+      const e = m.elements, col = paint[(i * 7) % paint.length];
+      if (eye) {
+        if (!seen(e[12], e[13], e[14])) return;
+        if (Math.hypot(e[12] - eye.x, e[13] - eye.y, e[14] - eye.z) > 220) {
+          m.toArray(farBody.instanceMatrix.array, nf * 16);
+          col.toArray(farBody.instanceColor.array, nf * 3);
+          nf++;
+          return;
+        }
+      }
       for (const mesh of carMeshes) m.toArray(mesh.instanceMatrix.array, nc * 16);
-      paint[(i * 7) % paint.length].toArray(body.instanceColor.array, nc * 3);
+      col.toArray(body.instanceColor.array, nc * 3);
       nc++;
     },
     person(i, m, phase) {
+      if (eye && !seen(m.elements[12], m.elements[13], m.elements[14])) return;
       m.toArray(folk.instanceMatrix.array, np * 16);
       m.toArray(folkShadow.instanceMatrix.array, np * 16);
       cloth[(i * 3) % cloth.length].toArray(folk.instanceColor.array, np * 3);
@@ -112,8 +145,8 @@ export function createCrowd(root, cars, people) {
       np++;
     },
     end(night) {
-      for (const mesh of [...carMeshes, folk, folkShadow]) {
-        mesh.count = carMeshes.includes(mesh) ? nc : np;
+      for (const mesh of [...carMeshes, farBody, folk, folkShadow]) {
+        mesh.count = mesh === farBody ? nf : carMeshes.includes(mesh) ? nc : np;
         mesh.instanceMatrix.clearUpdateRanges();
         mesh.instanceMatrix.addUpdateRange(0, mesh.count * 16);
         mesh.instanceMatrix.needsUpdate = true;
