@@ -57,12 +57,12 @@ void main() {
     alpha = 0.85 * clamp(r / rr * 1.5, 0.2, 1.0);
   } else {
     vec3 axis = normalize(vel);
-    float len = speed * 0.016 * (1.0 + aShell * 0.8);
+    float len = speed * 0.022 * (1.0 + aShell * 0.8);
     float w = 0.0016 * (1.0 + aShell * 2.0);
     float ww = max(w, px * 0.6);
     vec3 right = normalize(cross(axis, V));
     pos = p + right * position.x * ww + axis * position.y * len;
-    alpha = 0.26 * clamp(w / ww * 2.2, 0.3, 1.0);
+    alpha = 0.22 * clamp(w / ww * 2.2, 0.3, 1.0);
   }
   alpha *= edge * alive * smoothstep(1.0, 3.0, dist) * (1.0 - aShell * 0.22);
   float lamp = textureLod(uWorldMap, uv, 0.0).g * uNight.z * (1.0 - smoothstep(4.0, 16.0, p.y - ground));
@@ -106,11 +106,11 @@ void main() {
   vec3 p = vec3(xz.x, max(hm.r, 0.15) + 0.12, xz.y);
   vec3 V = normalize(cameraPosition - p);
   vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), V) + 1e-4);
-  float s = 0.05 + age * 0.09;
+  float s = 0.025 + age * 0.04;
   p += right * position.x * s + vec3(0.0, (position.y * 0.5 + 0.5) * s, 0.0);
   vQ = position.xy;
   float lamp = textureLod(uWorldMap, uv, 0.0).g * uNight.z;
-  vCol = vec4(uAmbient * 1.3 + vec3(1.0, 0.7, 0.4) * lamp, (1.0 - age) * 0.5 * ok);
+  vCol = vec4(uAmbient * 1.3 + vec3(1.0, 0.7, 0.4) * lamp, (1.0 - age) * 0.3 * ok * (1.0 - smoothstep(12.0, 28.0, distance(cameraPosition, p))));
   gl_Position = ok < 0.5 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * viewMatrix * vec4(p, 1.0);
 }`;
 
@@ -119,7 +119,8 @@ varying vec2 vQ;
 varying vec4 vCol;
 void main() {
   vec2 q = vec2(vQ.x, vQ.y * 0.5 + 0.5);
-  float crown = smoothstep(0.25, 0.0, abs(length(q * vec2(1.0, 1.3)) - 0.7)) * step(0.3, fract(atan(q.y, q.x + 1e-4) * 2.5));
+  // A brief soft burst of spray.
+  float crown = smoothstep(1.0, 0.0, length(q * vec2(1.0, 1.2))) * (0.6 + 0.4 * sin(atan(q.y, q.x + 1e-4) * 9.0));
   gl_FragColor = vec4(vCol.rgb, vCol.a * crown);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>

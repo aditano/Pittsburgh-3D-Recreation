@@ -362,7 +362,7 @@ float gWet = uWx.x;
 if (gWet > 0.001) {
   float hard = 1.0 - gGreen * (1.0 - max(gRoadM, gWalkM));
   float pud = gPuddle * gWet;
-  diffuseColor.rgb *= mix(1.0, 0.5, gWet * hard) * mix(1.0, 0.7, pud);
+  diffuseColor.rgb *= mix(1.0, mix(0.55, 0.38, gRoadM), gWet * hard) * mix(1.0, 0.7, pud);
   roughnessFactor = mix(gRough, mix(0.42, 0.06, pud) + (gN3.a - 0.5) * 0.12, gWet * hard);
   wWetKeep = 0.0;
   vec3 V = normalize(cameraPosition - vWPos);
@@ -383,7 +383,7 @@ if (gWet > 0.001) {
   normal = normalize(mix(normal, (viewMatrix * vec4(nW, 0.0)).xyz, pud));
   vec3 R = reflect(-V, nW);
   float fres = 0.02 + 0.98 * pow(1.0 - max(dot(V, nW), 0.0), 5.0);
-  float gloss = gWet * hard * mix(0.22 + 0.2 * gN2.r, 0.65, pud) * mix(0.6, 1.0, gRoadM);
+  float gloss = gWet * hard * mix(0.4 + 0.3 * gN2.r, 0.9, pud) * mix(0.5, 1.0, gRoadM);
   // Street lights smear down wet asphalt.
   vec2 ahead = gP + normalize(R.xz + 1e-4) * 14.0;
   float streak = textureLod(uNoise, ahead * 0.045, 1.0).g * 0.6 + textureLod(uNoise, ahead * 0.13, 1.0).b * 0.4;
@@ -391,7 +391,7 @@ if (gWet > 0.001) {
   // In a street canyon low reflections hit the buildings opposite.
   float canyon = clamp(gMap.b * 255.0 / 40.0, 0.0, 0.9);
   float side = textureLod(uNoise, vec2(atan(R.x, R.z) * 3.0, gP.y * 0.01), 1.0).r;
-  vec3 refl = wSurround(vec3(R.x, R.y - canyon * (0.3 + side), R.z), 1.0);
+  vec3 refl = wSurround(vec3(R.x, R.y + 0.08 - canyon * (0.1 + 0.6 * side), R.z), 1.0);
   wExtraSpec = (refl + lamps) * fres * gloss;
 }
 `;

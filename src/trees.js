@@ -111,6 +111,22 @@ function leafTexture() {
   return t;
 }
 
+/** Branching twigs for the leafless winter crown. */
+function twigTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d'), rnd = rng(8);
+  g.strokeStyle = '#fff'; g.lineCap = 'round';
+  const grow = (x, y, a, len, w) => {
+    const x1 = x + Math.cos(a) * len, y1 = y + Math.sin(a) * len;
+    g.lineWidth = w; g.beginPath(); g.moveTo(x, y); g.lineTo(x1, y1); g.stroke();
+    if (len < 14) return;
+    for (const s of [-1, 1]) grow(x1, y1, a + s * (0.25 + rnd() * 0.4), len * (0.65 + rnd() * 0.15), Math.max(2.2, w * 0.7));
+  };
+  for (let i = 0; i < 5; i++) grow(128, 128, (i / 5) * 6.28 + rnd(), 42, 6);
+  return new THREE.CanvasTexture(c);
+}
+
 // Unit crown: radius 1, centred at origin.
 function crownTemplate() {
   const g = new THREE.IcosahedronGeometry(1, 0);
@@ -128,8 +144,9 @@ const FOLIAGE = {
   key: 'foliage',
   color: `vec4 tn = texture2D(uNoise, vWPos.xz * 0.09 + vWPos.y * 0.05);
     vec4 tn2 = texture2D(uNoise, vWPos.zy * 0.31 + vWPos.x * 0.2);
-    diffuseColor.rgb *= 0.55 + 0.9 * (tn.b * 0.6 + tn2.a * 0.4);`,
-  surface: `wSnowKeep = 0.4; wWetKeep = 0.3;
+    diffuseColor.rgb *= 0.55 + 0.9 * (tn.b * 0.6 + tn2.a * 0.4);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.09, 0.08, 0.075) * (0.6 + 0.8 * tn.b), smoothstep(0.1, 0.6, uWx.y));`,
+  surface: `wSnowKeep = 0.3; wWetKeep = 0.3;
     normal = normalize(normal + (tn2.rgb - 0.5) * 0.9);`,
   post: `{
     vec3 tv = normalize(vWPos - cameraPosition);
@@ -252,12 +269,14 @@ export function createTrees(trees, { constrained = false } = {}) {
   const MAX = constrained ? 200 : 500;
   const leafMat = extendMaterial(new THREE.MeshStandardMaterial({ map: leafTexture(), alphaTest: 0.45, side: THREE.DoubleSide, vertexColors: true, roughness: 0.9 }), {
     ...FOLIAGE, key: 'leaves',
+    uniforms: { uTwigs: { value: twigTexture() } },
+    pars: 'uniform sampler2D uTwigs;',
     color: `vec4 tn2 = texture2D(uNoise, vWPos.zy * 0.31 + vWPos.x * 0.2);
       // Pittsburgh's hardwoods drop their leaves before the snow comes.
       float bare = smoothstep(0.1, 0.6, uWx.y);
-      diffuseColor.a *= 1.0 - bare * 0.75 * smoothstep(0.35, 0.55, tn2.a);
-      diffuseColor.rgb = mix(diffuseColor.rgb * 1.5, vec3(0.09, 0.075, 0.06), bare);`,
-    surface: `wSnowKeep = 0.25; wWetKeep = 0.3;
+      if (bare > 0.0) diffuseColor.a = mix(diffuseColor.a, texture2D(uTwigs, vMapUv).a * 1.4, bare);
+      diffuseColor.rgb = mix(diffuseColor.rgb * 1.5, vec3(0.07, 0.06, 0.052), bare);`,
+    surface: `wSnowKeep = 0.15; wWetKeep = 0.3;
       normal = normalize(vNormal);`,
   });
   const crowns = new THREE.InstancedMesh(nearCrown(), leafMat, MAX);
