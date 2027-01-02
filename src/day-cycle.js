@@ -90,6 +90,8 @@ export function createDayCycle(ctx, getWeather, setWeather, {fetchLive = fetchLi
   }
   function goLive() {
     syncClock();
+    weatherSeen = getWeather();
+    weatherCycle.checked = false;
     setRunning(false);
     live = {conditions: null, fetchedAt: now().getTime()};
     markLive(true);
@@ -154,8 +156,8 @@ export function createDayCycle(ctx, getWeather, setWeather, {fetchLive = fetchLi
     const dim = weatherSeen === 'rain' ? 0.62 : 1;
     const u = ctx.sky.material.uniforms;
 
-    world.uSkyZenith.value.copy(PAL.zenithDusk).lerp(PAL.zenithDay, high).lerp(tmp.copy(PAL.zenithGrey).multiplyScalar(dim * (0.35 + 0.65 * high)), grey).lerp(PAL.zenithNight, 1 - day);
-    world.uSkyHorizon.value.copy(PAL.horizonDusk).lerp(PAL.horizonDay, high).lerp(tmp.copy(PAL.horizonGrey).multiplyScalar(dim * (0.4 + 0.6 * high)), grey).lerp(PAL.horizonNight, 1 - day);
+    world.uSkyZenith.value.copy(PAL.zenithDusk).lerp(PAL.zenithDay, high).lerp(tmp.copy(PAL.zenithGrey).multiplyScalar(dim * (0.22 + 0.78 * high)), grey).lerp(PAL.zenithNight, 1 - day);
+    world.uSkyHorizon.value.copy(PAL.horizonDusk).lerp(PAL.horizonDay, high).lerp(tmp.copy(PAL.horizonGrey).multiplyScalar(dim * (0.28 + 0.72 * high)), grey).lerp(PAL.horizonNight, 1 - day);
     world.uHazeColor.value.copy(world.uSkyHorizon.value);
     if (grey < 1) world.uHazeColor.value.lerp(tmp.copy(world.uSkyZenith.value), 0.12 * (1 - grey));
 
@@ -178,7 +180,7 @@ export function createDayCycle(ctx, getWeather, setWeather, {fetchLive = fetchLi
     world.uSunColor.value.copy(ctx.sun.color).multiplyScalar(ctx.sun.intensity);
 
     // Sky light. Overcast trades direct sun for a brighter dome.
-    const amb = (0.8 + 0.85 * grey) * (0.35 + 0.65 * high) * day * (0.7 + 0.3 * dim);
+    const amb = (0.8 + 0.85 * grey) * (0.25 + 0.75 * high) * day * (0.7 + 0.3 * dim);
     tmp2.copy(world.uSkyZenith.value).lerp(world.uSkyHorizon.value, 0.55);
     const lum = Math.max(1e-4, (tmp2.r + tmp2.g + tmp2.b) / 3);
     tmp2.multiplyScalar(1 / lum).lerp(C(1, 1, 1), 0.65);
@@ -192,7 +194,7 @@ export function createDayCycle(ctx, getWeather, setWeather, {fetchLive = fetchLi
     world.uAmbient.value.copy(ctx.hemi.color).multiplyScalar((ctx.hemi.intensity + ctx.scene.environmentIntensity * 1.6) / Math.PI);
 
     const night = 1 - ss(-0.12, 0.12, e);
-    const interior = Math.max(night, (1 - ss(0.05, 0.35, e)) * 0.35, grey * 0.18);
+    const interior = Math.max(night, (1 - ss(0.02, 0.25, e)) * 0.25, grey * 0.1);
     const lamp = ss(0.1, -0.06, e) * 1.3;
     world.uNight.value.set(night, interior, lamp, state.cloud);
     world.uWx.value.set(state.wet, state.snow, state.rain, world.uWx.value.w + dt);

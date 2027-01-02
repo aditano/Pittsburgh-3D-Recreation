@@ -36,6 +36,9 @@ npm run build && npm run preview &
 BENCH_GL=gpu BENCH_HEADED=1 node scripts/bench-city.mjs http://localhost:4173/ /tmp/bench --shots --fps --runs 5 --frames 300
 ```
 
+`--flicker` reports frame-to-frame brightness change while the camera drifts.
+`node scripts/check-controls.mjs http://localhost:4173/` exercises the controls in a browser.
+
 Without `BENCH_GL=gpu` the script uses SwiftShader software rendering, which is only useful for comparing builds.
 
 Rebuild baked data with `node scripts/bake-roads.mjs --refresh` and `python3 scripts/bake-imagery.py`.

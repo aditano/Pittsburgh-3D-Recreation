@@ -164,6 +164,7 @@ const net = buildRoadNetwork([
   assert.equal(world.uWx.value.x, 1);
   assert.ok(ctx.sun.intensity > 0);
   fail = true;
+  weather = 'sunny'; els['weather-cycle'].checked = true;
   await cycle.goLive(); cycle.update(0.016);
   assert.equal(els['city-clock'].textContent, '22:30', 'the clock still syncs without weather');
   assert.match(els['live-status'].textContent, /unavailable/);

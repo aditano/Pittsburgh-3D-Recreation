@@ -1,7 +1,8 @@
 /**
  * Fixed-camera captures and frame-rate measurement for the city.
  *
- *   node scripts/bench-city.mjs <url> <outDir> [--shots] [--fps] [--views a,b] [--runs 5]
+ *   node scripts/bench-city.mjs <url> <outDir> [--shots] [--fps] [--views a,b] [--runs 5] [--flicker]
+ *   BENCH_GL=gpu BENCH_HEADED=1 uses the real GPU.
  *
  * Needs the `?bench` hook in src/main.js (window.__city). Frames are stepped
  * manually so every capture is taken after the same number of frames, and fps
@@ -32,6 +33,7 @@ const url = args[0];
 const out = args[1] || '/tmp/bench';
 const doShots = args.includes('--shots');
 const doFps = args.includes('--fps');
+const doFlicker = args.includes('--flicker');
 const runs = Number(flag('runs', 5));
 const frames = Number(flag('frames', 6));
 const [W, H] = flag('size', '1280x720').split('x').map(Number);
@@ -180,6 +182,35 @@ for (const name of names) {
       entry.drawCalls = Math.round(m.calls);
       entry.triangles = Math.round(m.tris);
     }
+  }
+  if (doFlicker) {
+    // Frame-to-frame change in brightness while the camera drifts. Smooth
+    // motion gives small, even changes; flashes show up as spikes.
+    entry.flicker = await page.evaluate(({ v, frames }) => {
+      const c = window.__city, src = c.renderer.domElement;
+      const cv = document.createElement('canvas'); cv.width = 160; cv.height = 90;
+      const g = cv.getContext('2d', { willReadFrequently: true });
+      window.__place(v); window.__step(3);
+      let prev = null, prevMean = 0;
+      const diffs = [], jumps = [];
+      for (let i = 0; i < frames; i++) {
+        c.camera.position.x += 1.5; c.controls.target.x += 1.5;
+        window.__step(1);
+        g.drawImage(src, 0, 0, 160, 90);
+        const d = g.getImageData(0, 0, 160, 90).data, l = new Float32Array(160 * 90);
+        let mean = 0, diff = 0;
+        for (let k = 0; k < l.length; k++) {
+          l[k] = 0.3 * d[k * 4] + 0.59 * d[k * 4 + 1] + 0.11 * d[k * 4 + 2];
+          mean += l[k];
+          if (prev) diff += Math.abs(l[k] - prev[k]);
+        }
+        mean /= l.length;
+        if (prev) { diffs.push(diff / l.length); jumps.push(Math.abs(mean - prevMean)); }
+        prev = l; prevMean = mean;
+      }
+      const med = [...diffs].sort((p, q) => p - q)[diffs.length >> 1];
+      return { medianDiff: +med.toFixed(3), maxDiff: +Math.max(...diffs).toFixed(3), maxMeanJump: +Math.max(...jumps).toFixed(3) };
+    }, { v, frames });
   }
   console.error(name, JSON.stringify(entry));
   writeFileSync(join(out, `${prefix}-report.json`), JSON.stringify({ ...report, errors }, null, 2));

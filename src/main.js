@@ -281,10 +281,13 @@ function applyQuality() {
   syncSettingsUi();
 }
 
+// Live conditions are momentary; only a chosen preset is remembered.
+let chosenWeather = settings.weather;
+const persist = () => saveSettings({ ...settings, weather: chosenWeather });
+
 function setWeather(kind, live = null) {
   settings.weather = kind;
-  // Live conditions are momentary; only a chosen preset is remembered.
-  if (!live) saveSettings(settings);
+  if (!live) { chosenWeather = kind; persist(); }
   weatherFx.setWeather(kind, live ? Math.max(0.25, live.intensity) : 0.8);
   reflections?.invalidate();
   applyWeatherLook(kind, {
@@ -316,14 +319,14 @@ document.getElementById('quality-seg').addEventListener('click', (ev) => {
   const btn = ev.target.closest('[data-quality]');
   if (!btn) return;
   settings.quality = btn.dataset.quality;
-  saveSettings(settings);
+  persist();
   applyQuality();
 });
 document.getElementById('resolution-seg').addEventListener('click', (ev) => {
   const btn = ev.target.closest('[data-resolution]');
   if (!btn) return;
   settings.resolution = Number(btn.dataset.resolution);
-  saveSettings(settings);
+  persist();
   governor.reset();
   onResize();
   syncSettingsUi();

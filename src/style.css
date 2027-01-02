@@ -494,3 +494,4 @@ body {
 #live-now[aria-pressed="true"]::before {content:"";display:inline-block;width:7px;height:7px;margin-right:7px;border-radius:50%;background:#ff5a4f;vertical-align:1px;}
 #live-status {margin:8px 0 0;font-size:11px;line-height:1.45;color:#c9d4dd;}
 #live-status:empty {display:none;}
+.mobile-sheet .hud-weather button.active {border-color:#f0c763;color:#f0c763;background:#3d3828;}

@@ -546,7 +546,7 @@ export function createHorizon(heightFn) {
     color: `vec3 hc = vec3(0.07, 0.085, 0.05);
       if (uImgOn > 0.5) hc = wImgAlbedo(texture2D(uImgFar, (vWPos.xz - uImgFarRect.xy) * uImgFarRect.zw).rgb);
       diffuseColor.rgb = hc;`,
-    surface: `totalEmissiveRadiance += vec3(1.0, 0.6, 0.3) * uNight.x * 0.12 * step(0.62, texture2D(uNoise, vWPos.xz * 0.004).a) * smoothstep(0.08, 0.16, diffuseColor.g);`,
+    surface: `totalEmissiveRadiance += vec3(1.0, 0.6, 0.3) * uNight.x * 0.05 * smoothstep(0.72, 0.85, texture2D(uNoise, vWPos.xz * 0.004).a) * smoothstep(0.08, 0.16, diffuseColor.g);`,
   });
   const mesh = new THREE.Mesh(g, mat);
   mesh.frustumCulled = false;
