@@ -151,9 +151,10 @@ function paintPinStrip(ctx, width, height, dark, stone) {
  * sky blue and the glazing pattern disappears into it. Per-texel metalness
  * keeps the glass a mirror and leaves the frame and the wall dielectric.
  */
-function rm(rough, metal) {
+// Red is free in three's packing, so it carries the glazing mask.
+function rm(rough, metal, glass = 0) {
   const q = (v) => Math.round(Math.max(0, Math.min(1, v)) * 255);
-  return `rgb(0,${q(rough)},${q(metal)})`;
+  return `rgb(${q(glass)},${q(rough)},${q(metal)})`;
 }
 
 /**
@@ -181,18 +182,17 @@ function stain(ctx, w, h, x, y, radius, rgb, alpha) {
  * scatter, and the odd burnt-dark header.
  */
 function paintBrick(c, w, h, base, mortar, rand) {
-  const bh = 7;
-  const bw = 15;
-  c.fillStyle = mortar;
+  // One repeat is ~20 m, so real bricks are ~3 px here. Paint a quiet average;
+  // the facade shader draws true-scale coursing up close.
+  c.fillStyle = mixCss(base, mortar, 0.18);
   c.fillRect(0, 0, w, h);
-  for (let y = 0, course = 0; y < h; y += bh, course++) {
-    const drift = 0.88 + rand() * 0.26;
-    const shift = course % 2 ? bw * 0.5 : 0;
-    for (let x = -bw; x < w + bw; x += bw) {
-      const t = rand();
-      c.fillStyle = shade(base, drift * (t < 0.07 ? 0.48 + t : 0.82 + t * 0.44));
-      c.fillRect(x + shift, y, bw - 1.5, bh - 1.5);
-    }
+  for (let y = 0; y < h; y += 4) {
+    c.fillStyle = shade(base, 0.95 + rand() * 0.1);
+    c.fillRect(0, y, w, 3);
+  }
+  for (let i = 0; i < 900; i++) {
+    c.fillStyle = shade(base, 0.86 + rand() * 0.26);
+    c.fillRect(rand() * w, Math.floor((rand() * h) / 4) * 4, 10, 3);
   }
 }
 
@@ -486,9 +486,30 @@ function paintFacade(opts) {
 
         e.fillStyle = lit ? windowLit : '#000';
         e.fillRect(x, y, gw, gh);
-        r.fillStyle = rm(glassRough, glassMetal);
+        r.fillStyle = rm(glassRough, glassMetal, 1);
         r.fillRect(x, y, gw, gh);
 
+        if (day) {
+          // Double-hung sash: frame and meeting rail.
+          const fw = px(gw * 0.07);
+          c.fillStyle = shade(trim, 1.05);
+          c.fillRect(x, y, gw, fw);
+          c.fillRect(x, y + gh - fw, gw, fw);
+          c.fillRect(x, y, fw, gh);
+          c.fillRect(x + gw - fw, y, fw, gh);
+          c.fillRect(x, y + gh * 0.5 - fw * 0.5, gw, fw);
+          r.fillStyle = rm(trimRough, wallMetal);
+          r.fillRect(x, y, gw, fw);
+          r.fillRect(x, y + gh - fw, gw, fw);
+          r.fillRect(x, y, fw, gh);
+          r.fillRect(x + gw - fw, y, fw, gh);
+          r.fillRect(x, y + gh * 0.5 - fw * 0.5, gw, fw);
+          // Lintel and projecting sill.
+          c.fillStyle = shade(trim, 1.08);
+          c.fillRect(x - fw, y - reveal * 1.6, gw + fw * 2, reveal * 1.6);
+          c.fillStyle = 'rgba(0,0,0,0.25)';
+          c.fillRect(x - fw, y + gh + px(cellH * 0.03), gw + fw * 2, reveal);
+        }
         if (lit && rand() < 0.45) {
           c.fillStyle = 'rgba(255,230,180,0.25)';
           c.fillRect(x + 1, y + 1, gw * 0.4, gh * 0.35);
@@ -525,7 +546,7 @@ function paintFacade(opts) {
         e.fillStyle = lit ? windowLit : '#000';
         e.fillRect(x, y, cellW, gh);
       }
-      r.fillStyle = rm(glassRough, glassMetal);
+      r.fillStyle = rm(glassRough, glassMetal, 1);
       r.fillRect(0, y, width, gh);
 
       // Head shadow along the top of the band, then the mullions, then the
@@ -583,7 +604,7 @@ function paintFacade(opts) {
         e.fillStyle = lit ? windowLit : '#000';
         e.fillRect(x, y, cellW, gh);
       }
-      r.fillStyle = rm(glassRough, glassMetal);
+      r.fillStyle = rm(glassRough, glassMetal, 1);
       r.fillRect(0, y, width, gh);
 
       c.fillStyle = `rgba(0,0,0,${day ? 0.26 : 0.4})`;
@@ -620,6 +641,7 @@ function paintFacade(opts) {
   paintPinStrip(r, width, height, rm(roofRough, wallMetal), rm(trimRough, wallMetal));
 
   return {
+    info: { cols, rows, wall, era, winW, winH, headDrop, bandH, spandrelH, base, trim, roofPin, mortar },
     map: canvasTexture(color),
     emissiveMap: canvasTexture(emissive),
     roughnessMap: canvasTexture(rough, { color: false }),
@@ -805,6 +827,7 @@ function stdMat(maps, extras = {}) {
     vertexColors: extras.vertexColors ?? true,
     envMapIntensity: extras.envMapIntensity ?? 0.35,
   });
+  mat.userData.facade = maps.info;
   return extras.skipContactAO ? mat : applyContactAO(mat);
 }
 
@@ -1225,10 +1248,10 @@ export function createCityMaterials({ dayMode = true, textureSize = 1024 } = {})
           mortar: '#4a4438',
           windowDark: '#0c0e10',
           day: {
-            base: '#cbb183',
-            mortar: '#a89168',
+            base: '#bdb09a',
+            mortar: '#a09684',
             windowDark: '#333c47',
-            trim: '#dbbb86',
+            trim: '#c9bda8',
             roofPin: '#4c4840',
           },
           windowLit: '#e8d090',
@@ -1333,10 +1356,10 @@ export function createCityMaterials({ dayMode = true, textureSize = 1024 } = {})
           mortar: '#2a4038',
           windowDark: '#0a1010',
           day: {
-            base: '#ceb487',
+            base: '#bfae94',
             mortar: '#ab9469',
             windowDark: '#39434f',
-            trim: '#ddbd89',
+            trim: '#cbbba2',
             roofPin: '#708468',
           },
           windowLit: '#c8d8a0',
@@ -1491,19 +1514,19 @@ export function createCityMaterials({ dayMode = true, textureSize = 1024 } = {})
           mortar: '#3a2818',
           windowDark: '#080808',
           day: {
-            base: '#a1704e',
-            mortar: '#6a4530',
+            base: '#5e463a',
+            mortar: '#3e2e27',
             // Bronze vision glass, and the darkest thing on the tower.
             windowDark: '#2f2a24',
             // The spandrel between floors is weathering steel, not glass: it is
             // the same plate as the columns, one storey deep and in their shade.
-            spandrel: '#8a5e42',
+            spandrel: '#4c3a31',
             // Dark bronze-anodised aluminium, sitting back in the reveal.
             mullion: '#453b32',
-            trim: '#a7754e',
+            trim: '#63493c',
             roofPin: '#453930',
             // Bronze glass mirrors a warm, dim sky, not a bright blue one.
-            sky: '#8c7458',
+            sky: '#6e6258',
           },
           windowLit: '#d0a870',
           cols: 7,

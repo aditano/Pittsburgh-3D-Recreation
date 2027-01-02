@@ -1,10 +1,22 @@
 import './gl-robust.js';
 import './mobile-ui.js';
-import {createStreetDetail} from './street-detail.js';
+import { createStreetDetail, placeLamps, createLampGlows, makeFrontage } from './street-detail.js';
+import { WORLD, world, installWorldShading, extendMaterial, adoptMaterial } from './world-shading.js';
+import { decodeRoads, legacyRoads, buildRoadNetwork, trafficRoads, CURB_HEIGHT } from './road-network.js';
+import { bakeWorldMaps, bakeCoverMap } from './world-maps.js';
+import { loadImagery } from './imagery.js';
+import { createGroundMaterial, createGround, createHorizon } from './ground.js';
+import { FRONT, upgradeFacades } from './facades.js';
+import { createSunShadows } from './sun-shadows.js';
+import { useGroundPan, createFrameGovernor } from './camera-controls.js';
+import { createAtmosphere, createSkyProbe } from './atmosphere.js';
+import { buildOverpasses } from './overpasses.js';
+import { placeStreetTrees, placeTrees, createTrees } from './trees.js';
 import {createRiverReflections} from './reflections.js';
 import { buildingIndex, createCityLife, createWalker } from './city-life.js';
 import { createTransit } from './transit.js';
 import { createStorefronts } from './storefronts.js';
+import { createBuildingLod } from './building-lod.js';
 import { createDayCycle } from './day-cycle.js';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -17,13 +29,11 @@ import {
   footprintCentroid,
   footprintWaterOverlap,
   footprintLandBaseY,
-  pointInPoly,
   hash01,
 } from './geo.js';
 import {
   createCityMaterials,
   buildingFamily,
-  applyFacadeUVs,
   tintGeometry,
   applyXZUvs,
 } from './textures.js';
@@ -33,12 +43,12 @@ import {
   createRoofscapeMaterial,
   detailTier,
   footprintSeed,
+  footprintArea,
   trimTint,
 } from './architecture.js';
 import { buildBridges } from './bridges.js';
 import { buildLandmarkMeshes, isLandmarkMeshBuilding, INCLINES } from './landmarks.js';
-import { buildStreetLights, buildRooftopDetails, buildStreetLightGlows } from './details.js';
-import { createSkyDome, createEnvironmentMap } from './sky.js';
+import { buildRooftopDetails } from './details.js';
 import { createWeatherFX, applyWeatherLook } from './weather.js';
 import {
   QUALITY,
@@ -46,8 +56,8 @@ import {
   saveSettings,
   pixelRatioFor,
 } from './quality.js';
-import { loadCityDatasets } from './load-city-data.js';
-import { disposeComposerResources } from './postprocessing.js';
+import { loadCityDatasets, fetchOptionalJson } from './load-city-data.js';
+import { disposeComposerResources, stabilizeBloom, msaaSamples } from './postprocessing.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -61,7 +71,9 @@ const weatherEl = document.getElementById('weather');
 const settingsToggle = document.getElementById('settings-toggle');
 const settingsPanel = document.getElementById('settings');
 
-let cityLife, walker, transit, storefronts, dayCycle, streetDetail, reflections;
+let cityLife, walker, transit, storefronts, dayCycle, streetDetail, reflections, trees, lampGlows, groundAt, ground, buildingLod;
+const BENCH = new URLSearchParams(location.search).has('bench');
+installWorldShading();
 const DAY_MODE = true;
 const CLEAR_COLOR = DAY_MODE ? 0x8ec8f0 : 0x05070c;
 
@@ -84,8 +96,13 @@ function isConstrainedGpu() {
 const CONSTRAINED_GPU = isConstrainedGpu();
 let settings = loadSettings(CONSTRAINED_GPU);
 
+// Trades a little resolution for frame rate when the GPU cannot hold 60 fps.
+const governor = createFrameGovernor({ apply: () => onResize() });
+if (BENCH) governor.enabled = false;
+
 function targetPixelRatio() {
-  return pixelRatioFor(settings.resolution);
+  // Supersampling is an explicit choice of sharpness over speed.
+  return Math.max(0.4, pixelRatioFor(settings.resolution) * (settings.resolution > 100 ? 1 : governor.scale));
 }
 
 const scene = new THREE.Scene();
@@ -151,63 +168,18 @@ controls.minDistance = 80;
 controls.maxDistance = 6000;
 controls.maxPolarAngle = Math.PI * 0.49;
 controls.target.copy(MOUNT_WASHINGTON_VIEW.target);
+useGroundPan(controls);
 
-/**
- * Direct sun against sky ambient.
- *
- * Clear-sky daylight is roughly five parts direct sun to one part skylight on a
- * surface facing the sun. The previous balance was almost one to one - hemi 0.95
- * plus environment 0.75 against a 1.65 sun - so an unlit wall came out nearly as
- * bright as a lit one. With no shading gradient the massing stops reading and
- * every building flattens into a silhouette, which is most of why the city
- * looked hazy and washed out rather than sunlit.
- */
-const hemi = new THREE.HemisphereLight(
-  DAY_MODE ? 0xcfe2f7 : 0xb8c4d8,
-  // Darker ground lobe doubles as cheap contact fill under eaves and decks.
-  DAY_MODE ? 0x4a5040 : 0x1a241c,
-  DAY_MODE ? 0.38 : 0.5,
-);
+const hemi = new THREE.HemisphereLight(0xcfe2f7, 0x4a5040, 0.8);
 scene.add(hemi);
 
-const SUN_DIR = new THREE.Vector3(DAY_MODE ? 0.55 : 0.5, DAY_MODE ? 0.72 : 0.74, DAY_MODE ? 0.42 : 0.22)
-  .normalize();
-// 1.2 km half-extent keeps more texels on the downtown bowl than the old 1.5 km
-// frustum, which softens stair-stepped umbras without a heavy cascade setup.
-const SHADOW_HALF = 1200;
-
-const sun = new THREE.DirectionalLight(0xfff6e8, DAY_MODE ? 2.85 : 1.15);
+const SUN_DIR = new THREE.Vector3(0.55, 0.72, 0.42).normalize();
+const sun = new THREE.DirectionalLight(0xfff6e8, 3);
 sun.castShadow = QUALITY[settings.quality].shadows;
-sun.shadow.mapSize.set(
-  QUALITY[settings.quality].shadowSize,
-  QUALITY[settings.quality].shadowSize,
-);
-// The light sits 2600 m off the target. near=20 / far=6500 spends most of the
-// shadow map on empty space, so a mediump depth pack (ANGLE) quantises the
-// canopy into buckets large enough to swallow the bowl. Bracket the lit slice.
-sun.shadow.camera.near = 500;
-sun.shadow.camera.far = 4800;
-sun.shadow.camera.left = -SHADOW_HALF;
-sun.shadow.camera.right = SHADOW_HALF;
-sun.shadow.camera.top = SHADOW_HALF;
-sun.shadow.camera.bottom = -SHADOW_HALF;
-sun.shadow.bias = -0.00035;
-sun.shadow.normalBias = 0.55;
 scene.add(sun);
 scene.add(sun.target);
-
-/**
- * The shadow frustum is 3 km across, against a 15 km scene, so it has to follow
- * the view or Oakland and the Strip get no shadows at all. The sun DIRECTION
- * stays fixed, so shadows do not swing as the camera moves.
- */
-function aimSun(at) {
-  const half=walker?.active?100:SHADOW_HALF;
-  if(sun.shadow.camera.right!==half){sun.shadow.camera.left=-half;sun.shadow.camera.right=half;sun.shadow.camera.top=half;sun.shadow.camera.bottom=-half;sun.shadow.camera.updateProjectionMatrix();sun.shadow.normalBias=walker?.active ? .08 : .6;}
-  sun.target.position.copy(at);
-  sun.position.copy(at).addScaledVector(SUN_DIR, 2600);
-}
-aimSun(new THREE.Vector3(0, 0, 0));
+// Must follow `sun` directly: the far cascade is directional light 1.
+const shadows = createSunShadows(sun, scene, QUALITY[settings.quality].shadowSize);
 
 /**
  * Skylight fill for the shadow side, kept deliberately low to the horizon.
@@ -230,11 +202,12 @@ fill.position.set(-1140, 180, -700);
 scene.add(fill);
 
 const materials = createCityMaterials({ dayMode: DAY_MODE, textureSize: CONSTRAINED_GPU ? 512 : 1024 });
-materials.envMap = createEnvironmentMap(renderer, { day: DAY_MODE });
+upgradeFacades(materials.families);
+extendMaterial(materials.waterMat, { key: 'water', defines: '#define W_NO_WEATHER', surface: 'wLamp = 0.0;' });
+materials.envMap = createSkyProbe();
 scene.environment = materials.envMap;
-scene.environmentIntensity = DAY_MODE ? 0.42 : 0.55;
-const sky = createSkyDome({ day: DAY_MODE, sunDir: SUN_DIR });
-sky.material.uniforms.uFogBlend.value = 1;
+scene.environmentIntensity = 0.55;
+const sky = createAtmosphere();
 scene.add(sky);
 
 const weatherFx = createWeatherFX();
@@ -259,15 +232,20 @@ function initComposer() {
   // anyway; skip the composer on constrained GPUs and render straight out.
   disposeComposer();
   if (!bloomAllowed()) return;
-  composer = new EffectComposer(renderer);
+  // The canvas MSAA does nothing once rendering goes through a composer, so
+  // the composer's own target has to be multisampled.
+  composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(viewW, viewH, {
+    type: THREE.HalfFloatType,
+    samples: msaaSamples(renderer),
+  }));
   composer.addPass(new RenderPass(scene, camera));
   const bloom = new UnrealBloomPass(
     new THREE.Vector2(viewW, viewH),
-    DAY_MODE ? 0.12 : 0.42,
-    DAY_MODE ? 0.35 : 0.55,
-    DAY_MODE ? 0.92 : 0.72,
+    0.1,
+    0.4,
+    1.6,
   );
-  bloomPass = bloom;
+  bloomPass = stabilizeBloom(bloom);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
   composer.setPixelRatio(renderer.getPixelRatio());
@@ -290,12 +268,9 @@ function applyQuality() {
   const q = QUALITY[settings.quality];
   renderer.shadowMap.enabled = q.shadows;
   renderer.shadowMap.type = q.shadowSoft ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
-  sun.castShadow = q.shadows;
-  if (sun.shadow.map && sun.shadow.mapSize.x !== q.shadowSize) {
-    sun.shadow.map.dispose();
-    sun.shadow.map = null;
-  }
-  sun.shadow.mapSize.set(q.shadowSize, q.shadowSize);
+  shadows.configure(q.shadows, q.shadowSize);
+  governor.reset();
+  reflections?.invalidate();
   weatherFx.setParticleScale(q.particles);
   if (bloomAllowed()) {
     if (!composer) initComposer();
@@ -306,10 +281,15 @@ function applyQuality() {
   syncSettingsUi();
 }
 
-function setWeather(kind) {
+// Live conditions are momentary; only a chosen preset is remembered.
+let chosenWeather = settings.weather;
+const persist = () => saveSettings({ ...settings, weather: chosenWeather });
+
+function setWeather(kind, live = null) {
   settings.weather = kind;
-  saveSettings(settings);
-  weatherFx.setWeather(kind);
+  if (!live) { chosenWeather = kind; persist(); }
+  weatherFx.setWeather(kind, live ? Math.max(0.25, live.intensity) : 0.8);
+  reflections?.invalidate();
   applyWeatherLook(kind, {
     sky,
     scene,
@@ -339,49 +319,25 @@ document.getElementById('quality-seg').addEventListener('click', (ev) => {
   const btn = ev.target.closest('[data-quality]');
   if (!btn) return;
   settings.quality = btn.dataset.quality;
-  saveSettings(settings);
+  persist();
   applyQuality();
 });
 document.getElementById('resolution-seg').addEventListener('click', (ev) => {
   const btn = ev.target.closest('[data-resolution]');
   if (!btn) return;
   settings.resolution = Number(btn.dataset.resolution);
-  saveSettings(settings);
+  persist();
+  governor.reset();
   onResize();
   syncSettingsUi();
 });
 weatherEl.addEventListener('click', (ev) => {
   const btn = ev.target.closest('[data-weather]');
   if (!btn) return;
+  dayCycle?.leaveLive();
   setWeather(btn.dataset.weather);
 });
 syncSettingsUi();
-
-const roadLineMats = {
-  0: new THREE.LineBasicMaterial({ color: 0x2e3440, transparent: true, opacity: 0.55 }),
-  1: new THREE.LineBasicMaterial({ color: 0x4a5260, transparent: true, opacity: 0.7 }),
-  2: new THREE.LineBasicMaterial({ color: 0x6a7384, transparent: true, opacity: 0.8 }),
-};
-
-const focusLight = new THREE.SpotLight(0xffffff, DAY_MODE ? 0 : 22, 2200, Math.PI / 5, 0.72, 1.15);
-focusLight.position.set(0, 700, 0);
-focusLight.target.position.set(0, 0, 0);
-focusLight.castShadow = false;
-scene.add(focusLight);
-scene.add(focusLight.target);
-
-const focusGlow = new THREE.Mesh(
-  new THREE.CircleGeometry(420, 64),
-  new THREE.MeshBasicMaterial({
-    color: 0xffffff,
-    transparent: true,
-    opacity: 0.04,
-    depthWrite: false,
-  }),
-);
-focusGlow.rotation.x = -Math.PI / 2;
-focusGlow.position.y = 0.6;
-scene.add(focusGlow);
 
 function traceRing(path, ring) {
   path.moveTo(ring[0][0], -ring[0][1]);
@@ -403,18 +359,6 @@ function footprintShape(footprint, holes = null) {
   return shape;
 }
 
-function extrudeBuilding(footprint, height, baseY) {
-  const shape = footprintShape(footprint);
-  const [cx, cz] = footprintCentroid(footprint);
-  const geom = new THREE.ExtrudeGeometry(shape, {
-    depth: height,
-    bevelEnabled: false,
-  });
-  geom.rotateX(-Math.PI / 2);
-  geom.translate(0, baseY, 0);
-  return { geom, base: baseY, cx, cz };
-}
-
 function flatPolygon(footprint, y, yFn, holes = null) {
   const shape = footprintShape(footprint, holes);
   const geom = new THREE.ShapeGeometry(shape);
@@ -428,264 +372,11 @@ function flatPolygon(footprint, y, yFn, holes = null) {
   return geom;
 }
 
-/**
- * Ground tint from the real landform: flat ground reads as paved city fabric,
- * and the steep hillsides that ring the valleys read as the woods they are.
- */
-/**
- * Vertex tints for the ground, which multiply an albedo map whose base sits near
- * 0.25 linear. The night-time set below leaves paved ground at roughly 0.024
- * albedo; asphalt in daylight is nearer 0.11, so the day set is scaled to land
- * on believable albedos (paved ~0.11, mown grass ~0.14, woods ~0.07) instead of
- * reading as tarmac at midnight.
- */
-const GROUND_TINTS = {
-  day: {
-    bed: [0.2, 0.3, 0.34],
-    bank: [0.68, 0.56, 0.4],
-    paved: [0.4, 0.42, 0.46],
-    forest: [0.2, 0.34, 0.18],
-    grass: [0.36, 0.56, 0.28],
-  },
-  night: {
-    bed: [0.035, 0.055, 0.07],
-    bank: [0.14, 0.11, 0.07],
-    paved: [0.098, 0.103, 0.118],
-    forest: [0.055, 0.088, 0.048],
-    grass: [0.085, 0.115, 0.062],
-  },
-};
-
-/**
- * Coarse raster of how much of each cell is covered by building footprint.
- *
- * What separates downtown from Lawrenceville from the air is not the buildings,
- * it is the ground between them: the Golden Triangle is continuous paving, and
- * the neighbourhoods are treed heavily enough that the street grid barely shows
- * through the canopy. Slope alone cannot tell those apart - both are flat - so
- * tinting every flat cell as paving turned the whole valley floor into one grey
- * plane, which is most of why the North Shore read as an empty car park.
- *
- * 80 m cells: coarse enough to stay cheap over 7,500 footprints and a 15 km
- * extent, fine enough to resolve one city block.
- */
-const DENSITY = { cell: 80, minX: -6000, minZ: -5600, w: 220, h: 160 };
-
-function makeDensityIndex(buildings) {
-  const { cell, minX, minZ, w, h } = DENSITY;
-  const acc = new Float32Array(w * h);
-  for (const b of buildings) {
-    if (!b.f || b.f.length < 4) continue;
-    const [cx, cz] = footprintCentroid(b.f);
-    let area = 0;
-    for (let i = 0; i < b.f.length - 1; i++) {
-      area += b.f[i][0] * b.f[i + 1][1] - b.f[i + 1][0] * b.f[i][1];
-    }
-    const gx = Math.floor((cx - minX) / cell);
-    const gz = Math.floor((cz - minZ) / cell);
-    if (gx < 0 || gz < 0 || gx >= w || gz >= h) continue;
-    acc[gz * w + gx] += Math.abs(area) * 0.5;
-  }
-
-  // One box pass, so a cell that happens to fall in a back alley still reads as
-  // part of its block rather than as a hole in the paving.
-  const blur = new Float32Array(w * h);
-  for (let z = 0; z < h; z++) {
-    for (let x = 0; x < w; x++) {
-      let sum = 0;
-      let n = 0;
-      for (let dz = -1; dz <= 1; dz++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const sx = x + dx;
-          const sz = z + dz;
-          if (sx < 0 || sz < 0 || sx >= w || sz >= h) continue;
-          sum += acc[sz * w + sx];
-          n++;
-        }
-      }
-      blur[z * w + x] = sum / (n * cell * cell);
-    }
-  }
-  return (x, z) => {
-    const gx = Math.floor((x - minX) / cell);
-    const gz = Math.floor((z - minZ) / cell);
-    if (gx < 0 || gz < 0 || gx >= w || gz >= h) return 0;
-    return blur[gz * w + gx];
-  };
-}
-
 function smoothstep(a, b, v) {
   const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
   return t * t * (3 - 2 * t);
 }
 
-/**
- * Coverage raster of the OSM woodland polygons, over the same extent as the
- * ground mesh.
- *
- * Woods are the one land cover that has to be baked into the terrain's own
- * vertex colours rather than drawn as a flat polygon on top: they sit on the
- * hillsides, and Pittsburgh's hillsides drop 100 m over 200 m of plan, so a flat
- * polygon at one height either floats off the slope or buries itself in it. The
- * raster follows the terrain for free.
- *
- * 24 m cells at 15 km by 11.2 km. That is finer than the 30 m ground mesh it
- * feeds, so the mesh is the limiting resolution, which is the right way round.
- */
-const WOOD_RASTER = { cell: 24, minX: -6300, minZ: -6000, w: 640, h: 480 };
-
-function makeWoodIndex(polys) {
-  const { cell, minX, minZ, w, h } = WOOD_RASTER;
-  const grid = new Uint8Array(w * h);
-  const xs = [];
-  for (const p of polys) {
-    if (p.c !== 2 || !p.f || p.f.length < 4) continue;
-    const ring = p.f;
-    let minZr = Infinity;
-    let maxZr = -Infinity;
-    for (const [, z] of ring) {
-      if (z < minZr) minZr = z;
-      if (z > maxZr) maxZr = z;
-    }
-    const z0 = Math.max(0, Math.floor((minZr - minZ) / cell));
-    const z1 = Math.min(h - 1, Math.ceil((maxZr - minZ) / cell));
-    for (let gz = z0; gz <= z1; gz++) {
-      const zc = minZ + (gz + 0.5) * cell;
-      xs.length = 0;
-      for (let i = 0; i < ring.length - 1; i++) {
-        const [ax, az] = ring[i];
-        const [bx, bz] = ring[i + 1];
-        if (az === bz) continue;
-        if (zc < Math.min(az, bz) || zc >= Math.max(az, bz)) continue;
-        xs.push(ax + ((zc - az) / (bz - az)) * (bx - ax));
-      }
-      if (xs.length < 2) continue;
-      xs.sort((a, b) => a - b);
-      for (let k = 0; k + 1 < xs.length; k += 2) {
-        const gx0 = Math.max(0, Math.ceil((xs[k] - minX) / cell - 0.5));
-        const gx1 = Math.min(w - 1, Math.floor((xs[k + 1] - minX) / cell - 0.5));
-        for (let gx = gx0; gx <= gx1; gx++) grid[gz * w + gx] = 1;
-      }
-    }
-  }
-  return (x, z) => {
-    const gx = Math.floor((x - minX) / cell);
-    const gz = Math.floor((z - minZ) / cell);
-    if (gx < 0 || gz < 0 || gx >= w || gz >= h) return 0;
-    return grid[gz * w + gx];
-  };
-}
-
-/**
- * Per-vertex variation for a mown-turf surface.
- *
- * A park polygon drawn in one flat colour reads as a green rug laid over the
- * terrain: the ground under it carries 30 m vertex-colour noise and the polygon
- * carries none, so the seam at its edge is the strongest line in the frame even
- * though the two surfaces are 45 cm apart. Giving the polygon its own variation
- * on a comparable scale puts the two on the same footing, and the edge then
- * reads as a mowing line rather than as a pasted decal.
- *
- * Two octaves: a broad one for the drift between a sunny and a shaded sward,
- * and a fine one for mower stripes and wear.
- */
-function tintTurf(geom, base) {
-  const pos = geom.attributes.position;
-  const colors = new Float32Array(pos.count * 3);
-  const c = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const broad = hash01(Math.floor(x / 34), Math.floor(z / 34)) - 0.5;
-    const fine = hash01(Math.floor(x / 9) * 1.7, Math.floor(z / 9) * 1.3) - 0.5;
-    const v = 1 + broad * 0.30 + fine * 0.14;
-    // Drier grass is yellower as well as lighter, so the hue rides with the
-    // value rather than wandering independently of it.
-    c.setRGB(
-      Math.min(1, base[0] * v * (1 + broad * 0.10)),
-      Math.min(1, base[1] * v),
-      Math.min(1, base[2] * v * (1 - broad * 0.14)),
-    );
-    colors[i * 3] = c.r;
-    colors[i * 3 + 1] = c.g;
-    colors[i * 3 + 2] = c.b;
-  }
-  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  return geom;
-}
-
-function groundColor(x, y, z, slope, waterIndex, density, wooded, dayMode = true) {
-  const tint = dayMode ? GROUND_TINTS.day : GROUND_TINTS.night;
-  if (waterIndex.inside(x, z)) return tint.bed;
-  const bank = waterIndex.bankStrength(x, z);
-  if (bank > 0.15) return [tint.bank[0] + bank * 0.04, tint.bank[1], tint.bank[2]];
-
-  const { paved, forest, grass } = tint;
-  const dry = Math.min(1, Math.max(0, (y - 60) / 110));
-  const green = [
-    grass[0] * (1 - dry) + forest[0] * dry,
-    grass[1] * (1 - dry) + forest[1] * dry,
-    grass[2] * (1 - dry) + forest[2] * dry,
-  ];
-  // Mapped woodland wins outright. Failing that, steep ground is wooded whatever
-  // is built on it - these are the hillsides nobody could develop - and ground
-  // with buildings on it is paved however flat it is.
-  const green01 = wooded(x, z)
-    ? 1
-    : Math.max(smoothstep(0.13, 0.34, slope), 1 - smoothstep(0.012, 0.09, density(x, z)));
-  return [
-    paved[0] * (1 - green01) + green[0] * green01,
-    paved[1] * (1 - green01) + green[1] * green01,
-    paved[2] * (1 - green01) + green[2] * green01,
-  ];
-}
-
-/**
- * Covers the full data extent (Sewickley to Squirrel Hill). The 30 m sampling is
- * set by the shorelines rather than the hills: a coarser grid leaves single
- * cells spanning a river bank, which read as slabs of land in the water.
- */
-const GROUND = { w: 15000, d: 11200, cx: 1200, cz: -400, segX: 500, segZ: 374 };
-
-function makeGround(terrainFn, waterIndex, density, wooded) {
-  const pieces=[];
-  for(let z=-6000;z<5200;z+=400)for(let x=-6300;x<8700;x+=400){
-    const core=x>-2300&&x<3300&&z>-2800&&z<2000;
-    const segments=core&&!CONSTRAINED_GPU?40:16;
-    const w=Math.min(400,8700-x),d=Math.min(400,5200-z);
-    const tile=new THREE.PlaneGeometry(w,d,segments,segments);tile.rotateX(-Math.PI/2);tile.translate(x+w/2,0,z+d/2);pieces.push(tile);
-  }
-  const geom=mergeGeometries(pieces,false);pieces.forEach(g=>g.dispose());
-  const pos = geom.attributes.position;
-  const colors = new Float32Array(pos.count * 3);
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const y = surfaceHeight(x, z, terrainFn, waterIndex);
-    pos.setY(i, y);
-    const slope =
-      Math.hypot(
-        terrainFn(x + 40, z) - terrainFn(x - 40, z),
-        terrainFn(x, z + 40) - terrainFn(x, z - 40),
-      ) / 80;
-    const c = groundColor(x, y, z, slope, waterIndex, density, wooded, DAY_MODE);
-    colors[i * 3] = c[0];
-    colors[i * 3 + 1] = c[1];
-    colors[i * 3 + 2] = c[2];
-  }
-  pos.needsUpdate = true;
-  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geom.computeVertexNormals();
-  const mesh = new THREE.Mesh(geom, materials.groundMat);
-  mesh.receiveShadow = true;
-  return mesh;
-}
-
-/**
- * Every label ever added, so the declutter pass can rank them against each
- * other. `rank` is a tie-break for which of two colliding labels survives:
- * lower wins, so a district beats a bridge beats an ordinary building.
- */
 const LABELS = [];
 
 function addLabel(text, position, rank = 2) {
@@ -834,291 +525,6 @@ function updateLabels(w, h) {
 }
 
 /**
- * Ribbon straddling a ring, used for the wet band along a shoreline. The strip
- * is symmetric about each edge, so the offset direction only decides winding;
- * normals are written straight up and the material draws both sides.
- */
-function outlineRibbon(poly, width, y) {
-  if (!poly || poly.length < 3) return null;
-  const n = poly.length;
-  const closed = Math.hypot(poly[0][0] - poly[n - 1][0], poly[0][1] - poly[n - 1][1]) < 0.05;
-  const count = closed ? n - 1 : n;
-
-  const positions = [];
-  const normals = [];
-  const half = width * 0.5;
-  for (let i = 0; i < count; i++) {
-    const a = poly[i];
-    const b = poly[(i + 1) % n];
-    const dx = b[0] - a[0];
-    const dz = b[1] - a[1];
-    const len = Math.hypot(dx, dz);
-    // Long river rings carry near-duplicate vertices; skip the degenerate ones
-    // so they cannot emit NaN normals into the merged buffer.
-    if (len < 0.01) continue;
-    const nx = -dz / len;
-    const nz = dx / len;
-    const a0 = [a[0] - nx * half, a[1] - nz * half];
-    const a1 = [a[0] + nx * half, a[1] + nz * half];
-    const b0 = [b[0] - nx * half, b[1] - nz * half];
-    const b1 = [b[0] + nx * half, b[1] + nz * half];
-    positions.push(a0[0], y, a0[1], a1[0], y, a1[1], b1[0], y, b1[1]);
-    positions.push(a0[0], y, a0[1], b1[0], y, b1[1], b0[0], y, b0[1]);
-    for (let k = 0; k < 6; k++) normals.push(0, 1, 0);
-  }
-  if (!positions.length) return null;
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  return geom;
-}
-
-function buildWaterEdges(water, yFn) {
-  const geoms = [];
-  for (const w of water) {
-    if (!w.f || w.f.length < 4) continue;
-    let cx = 0;
-    let cz = 0;
-    const n = w.f.length - 1;
-    for (let i = 0; i < n; i++) {
-      cx += w.f[i][0];
-      cz += w.f[i][1];
-    }
-    cx /= n;
-    cz /= n;
-    const edgeY = Math.max(0.35, yFn(cx, cz) + 0.55);
-    // Islands get the same wet band as the banks, or they read as floating slabs.
-    for (const ring of [w.f, ...(w.holes || [])]) {
-      const ribbon = outlineRibbon(ring, 7, edgeY);
-      if (ribbon) geoms.push(ribbon);
-    }
-  }
-  if (!geoms.length) return null;
-  const merged = mergeGeometries(geoms, false);
-  for (const g of geoms) g.dispose();
-  if (!merged) return null;
-  const mesh = new THREE.Mesh(merged, materials.foamMat);
-  mesh.receiveShadow = true;
-  return mesh;
-}
-
-function buildRoadRibbons(streets, yFn, waterIndex) {
-  const widths = { 3: 7.5, 4: 10.5, 5: 14 };
-  const colors = {
-    3: [0.42, 0.44, 0.48],
-    4: [0.52, 0.54, 0.58],
-    5: [0.62, 0.64, 0.68],
-  };
-  const byRank = { 3: { pos: [], col: [] }, 4: { pos: [], col: [] }, 5: { pos: [], col: [] } };
-
-  for (const s of streets) {
-    const r = s.r ?? 1;
-    if (r < 3 || !byRank[r]) continue;
-    const half = widths[r] * 0.5;
-    const rgb = colors[r];
-    const bucket = byRank[r];
-    for (let i = 0; i < s.c.length - 1; i++) {
-      const a = s.c[i];
-      const b = s.c[i + 1];
-      const mx = (a[0] + b[0]) * 0.5;
-      const mz = (a[1] + b[1]) * 0.5;
-      if (waterIndex.inside(mx, mz)) continue;
-      const dx = b[0] - a[0];
-      const dz = b[1] - a[1];
-      const len = Math.hypot(dx, dz);
-      if (len < 1) continue;
-      const rx = (-dz / len) * half;
-      const rz = (dx / len) * half;
-      const ya = yFn(a[0], a[1]) + 1.15;
-      const yb = yFn(b[0], b[1]) + 1.15;
-      const a0 = [a[0] + rx, ya, a[1] + rz];
-      const a1 = [a[0] - rx, ya, a[1] - rz];
-      const b0 = [b[0] + rx, yb, b[1] + rz];
-      const b1 = [b[0] - rx, yb, b[1] - rz];
-      bucket.pos.push(...a0, ...a1, ...b1, ...a0, ...b1, ...b0);
-      for (let k = 0; k < 6; k++) bucket.col.push(...rgb);
-    }
-  }
-
-  const group = new THREE.Group();
-  for (const r of [3, 4, 5]) {
-    const { pos, col } = byRank[r];
-    if (pos.length < 9) continue;
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geom.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    applyXZUvs(geom, 0.08);
-    geom.computeVertexNormals();
-    const mesh = new THREE.Mesh(geom, materials.roadMat);
-    mesh.receiveShadow = true;
-    group.add(mesh);
-  }
-  return group;
-}
-
-/** Rasterized mask of the OSM park/greenspace polygons, for tree placement. */
-function makeParkMask(parks) {
-  const minX = -5600;
-  const minZ = -5000;
-  const res = 20;
-  const cols = 700;
-  const rows = 460;
-  const mask = new Uint8Array(cols * rows);
-  for (const p of parks) {
-    if (!p.f || p.f.length < 4) continue;
-    for (let row = 0; row < rows; row++) {
-      const zy = minZ + (row + 0.5) * res;
-      const xs = [];
-      const n = p.f.length - 1;
-      for (let i = 0; i < n; i++) {
-        const a = p.f[i];
-        const b = p.f[i + 1];
-        if (a[1] > zy !== b[1] > zy) {
-          xs.push(a[0] + ((zy - a[1]) * (b[0] - a[0])) / (b[1] - a[1] || 1e-9));
-        }
-      }
-      if (xs.length < 2) continue;
-      xs.sort((u, v) => u - v);
-      for (let k = 0; k + 1 < xs.length; k += 2) {
-        const c0 = Math.max(0, Math.floor((xs[k] - minX) / res));
-        const c1 = Math.min(cols - 1, Math.ceil((xs[k + 1] - minX) / res));
-        for (let c = c0; c <= c1; c++) mask[row * cols + c] = 1;
-      }
-    }
-  }
-  return (x, z) => {
-    const c = Math.floor((x - minX) / res);
-    const r = Math.floor((z - minZ) / res);
-    return c >= 0 && r >= 0 && c < cols && r < rows && mask[r * cols + c] === 1;
-  };
-}
-
-/**
- * Trees go where Pittsburgh actually has them: inside mapped parks and on the
- * steep wooded hillsides that wall in the river valleys.
- */
-function plantTrees(parks, terrainFn, waterIndex, yFn, wooded, exclude = null) {
-  const dummy = new THREE.Object3D();
-  const inPark = makeParkMask(parks);
-  const positions = [];
-
-  // 17 m spacing. Canopy has to close to read as woodland from the air; at the
-  // 26 m the slope test alone used, the crowns never touch and the hillsides
-  // came out as scattered bushes on bare ground rather than as forest.
-  for (let x = -5200; x <= 7600; x += 17) {
-    for (let z = -4600; z <= 3600; z += 17) {
-      const jx = x + (hash01(x, z) - 0.5) * 14;
-      const jz = z + (hash01(z, x) - 0.5) * 14;
-      if (waterIndex.inside(jx, jz) || waterIndex.nearBank(jx, jz)) continue;
-      // Point State Park plants itself, to its own path layout. Letting the
-      // generic pass plant it as well doubled the canopy there and closed over
-      // the lawn, which on the real Point is the whole point of it.
-      if (exclude && pointInPoly(jx, jz, exclude)) continue;
-
-      const slope =
-        Math.hypot(
-          terrainFn(jx + 40, jz) - terrainFn(jx - 40, jz),
-          terrainFn(jx, jz + 40) - terrainFn(jx, jz - 40),
-        ) / 80;
-
-      const park = inPark(jx, jz);
-      const wood = wooded(jx, jz) === 1;
-      const steep = slope > 0.16;
-      if (!park && !wood && !steep) continue;
-
-      // Mapped woodland is closed canopy; a park is mown grass with specimen
-      // trees on it; an unmapped steep slope is scrub thickening with gradient.
-      const density = wood ? 0.88 : park ? 0.3 : Math.min(0.66, (slope - 0.16) * 3.2);
-      if (hash01(jz * 1.7, jx * 1.3) > density) continue;
-
-      positions.push(jx, yFn(jx, jz), jz, 0.7 + hash01(jx, jz) * 0.75);
-    }
-  }
-
-  if (!positions.length) return null;
-  const count = positions.length / 4;
-
-  // Pittsburgh's hillsides are mostly oak and maple, so a single cone read as a
-  // field of identical Christmas trees. Split the stand into rounded broadleaf
-  // canopies and a minority of conifers, and vary each instance's proportions
-  // and tint so the massed planting does not repeat. A second, larger canopy
-  // lobe plus a thin trunk stops the stand reading as floating green beads.
-  const broadleaf = [];
-  const conifer = [];
-  for (let i = 0; i < count; i++) {
-    const x = positions[i * 4];
-    const z = positions[i * 4 + 2];
-    (hash01(x * 0.31, z * 0.29) < 0.24 ? conifer : broadleaf).push(i);
-  }
-
-  const group = new THREE.Group();
-  const canopyKinds = [
-    { idx: broadleaf, geom: new THREE.IcosahedronGeometry(5.2, 0), lift: 6.2, squash: 0.82 },
-    { idx: broadleaf, geom: new THREE.IcosahedronGeometry(3.4, 0), lift: 8.4, squash: 0.7, scale: 0.72 },
-    { idx: conifer, geom: new THREE.ConeGeometry(3.6, 14, 6), lift: 7.0, squash: 1 },
-  ];
-
-  for (const kind of canopyKinds) {
-    if (!kind.idx.length) continue;
-    const mesh = new THREE.InstancedMesh(kind.geom, materials.treeMat, kind.idx.length);
-    mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
-    const colors = new Float32Array(kind.idx.length * 3);
-    const tint = new THREE.Color();
-    const scaleMul = kind.scale ?? 1;
-    for (let n = 0; n < kind.idx.length; n++) {
-      const i = kind.idx[n];
-      const x = positions[i * 4];
-      const y = positions[i * 4 + 1];
-      const z = positions[i * 4 + 2];
-      const s = positions[i * 4 + 3] * scaleMul;
-      const wobble = 0.78 + hash01(z * 0.7 + scaleMul, x * 0.9) * 0.5;
-      dummy.position.set(x, y + kind.lift * s * kind.squash, z);
-      dummy.scale.set(s * wobble, s * kind.squash * (1.9 - wobble), s * wobble);
-      dummy.rotation.y = hash01(x, z) * Math.PI * 2;
-      dummy.updateMatrix();
-      mesh.setMatrixAt(n, dummy.matrix);
-      const h = hash01(x * 1.7, z * 1.3);
-      // Instance colours are consumed in the working (linear) space, so the
-      // lightness has to be authored as sRGB and converted or the canopy comes
-      // out bleached. Broadleaf foliage sits near 0.09 albedo and is far less
-      // saturated than a paint-chip green - closer to olive than to emerald.
-      tint.setHSL(0.22 + h * 0.06, 0.24 + h * 0.16, 0.22 + h * 0.12, THREE.SRGBColorSpace);
-      colors[n * 3] = tint.r;
-      colors[n * 3 + 1] = tint.g;
-      colors[n * 3 + 2] = tint.b;
-    }
-    mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
-    mesh.castShadow = false;
-    mesh.receiveShadow = true;
-    group.add(mesh);
-  }
-
-  // Trunks: one instanced cylinder per tree. Cheap, and they pin canopies to the
-  // ground when the camera is low enough to resolve them.
-  if (materials.trunkMat && count > 0) {
-    const trunkGeom = new THREE.CylinderGeometry(0.35, 0.55, 1, 5);
-    const trunks = new THREE.InstancedMesh(trunkGeom, materials.trunkMat, count);
-    trunks.instanceMatrix.setUsage(THREE.StaticDrawUsage);
-    for (let i = 0; i < count; i++) {
-      const x = positions[i * 4];
-      const y = positions[i * 4 + 1];
-      const z = positions[i * 4 + 2];
-      const s = positions[i * 4 + 3];
-      const tall = 4.2 + s * 3.4;
-      dummy.position.set(x, y + tall * 0.5, z);
-      dummy.scale.set(s * 0.85, tall, s * 0.85);
-      dummy.rotation.set(0, hash01(z, x) * Math.PI * 2, 0);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-    }
-    trunks.castShadow = false;
-    trunks.receiveShadow = true;
-    group.add(trunks);
-  }
-  return group;
-}
-
-/**
  * Labels are anchored to the footprint the dataset actually holds.
  *
  * The `landmarks` array in the dataset carries hand-placed anchors that have
@@ -1218,74 +624,24 @@ function buildingTint(b, cx, cz) {
   return new THREE.Color().setHSL(cool + g * 0.06, 0.03 + h * 0.07, 0.74 + h * 0.3);
 }
 
-/**
- * The park material with per-vertex variation switched on. Cloned rather than
- * changed in place because the mown surfaces are the only ones that carry
- * vertex colours, and turning the flag on for the shared material would make
- * every other mesh drawn with it render untinted white.
- */
-let turfMatCache = null;
-function turfMat() {
-  if (!turfMatCache) {
-    turfMatCache = materials.parkMat.clone();
-    turfMatCache.vertexColors = true;
+/** Whether any river cell is inside the view, so reflections can be skipped. */
+function waterVisibility(waterIndex) {
+  const boxes = [];
+  const C = 400;
+  for (let x = -4800; x < 8800; x += C) for (let z = -4200; z < 4800; z += C) {
+    let wet = false;
+    for (let i = 0; i < 8 && !wet; i++) for (let j = 0; j < 8 && !wet; j++) wet = waterIndex.inside(x + i * 50 + 25, z + j * 50 + 25);
+    if (wet) boxes.push(new THREE.Box3(new THREE.Vector3(x, -1, z), new THREE.Vector3(x + C, 1, z + C)));
   }
-  return turfMatCache;
+  const frustum = new THREE.Frustum(), m = new THREE.Matrix4();
+  return () => {
+    camera.updateMatrixWorld();
+    frustum.setFromProjectionMatrix(m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    return boxes.some((b) => frustum.intersectsBox(b));
+  };
 }
 
-/**
- * Flat land-cover surfaces from OSM: car parks, yards, plazas and lawns.
- *
- * Drawn as polygons rather than baked into the ground mesh's vertex colours
- * because their EDGES are what identify them from the air - a car park is a
- * hard-edged grey rectangle against green, and the 30 m ground mesh cannot
- * resolve an edge. Only the flat classes are drawn here; woodland goes into the
- * ground tint instead, since it lives on slopes that a flat polygon cannot
- * follow. Small polygons are skipped: at flyover range a single parking bay is
- * subpixel and costs a draw's worth of triangles for nothing.
- */
-function buildLandcover(polys, yFn, waterIndex) {
-  const group = new THREE.Group();
-  group.name = 'landcover';
-  if (!polys?.length) return group;
-
-  const byClass = { 0: [], 1: [], 3: [] };
-  for (const p of polys) {
-    const bucket = byClass[p.c];
-    if (!bucket || !p.f || p.f.length < 4) continue;
-    const [cx, cz] = footprintCentroid(p.f);
-    if (waterIndex.inside(cx, cz)) continue;
-    let span = 0;
-    for (const [x, z] of p.f) span = Math.max(span, Math.hypot(x - cx, z - cz));
-    if (span < 14) continue;
-    try {
-      const g = flatPolygon(p.f, 0.45, yFn);
-      applyXZUvs(g, 0.045);
-      bucket.push(p.c === 1 ? tintTurf(g, [1, 1, 1]) : g);
-    } catch {
-      /* self-intersecting OSM ring; the ground tint still covers it */
-    }
-  }
-
-  const surfaces = [
-    { cls: 0, mat: materials.pavingMat },
-    { cls: 3, mat: materials.sandMat },
-    { cls: 1, mat: turfMat() },
-  ];
-  for (const { cls, mat } of surfaces) {
-    const geoms = byClass[cls];
-    if (!geoms.length) continue;
-    const merged = mergeGeometries(geoms, false);
-    for (const g of geoms) g.dispose();
-    if (!merged) continue;
-    const mesh = new THREE.Mesh(merged, mat);
-    mesh.receiveShadow = true;
-    group.add(mesh);
-  }
-  return group;
-}
-
-async function buildCity(data, landcover, fabric, transitData, businessData, streetData) {
+async function buildCity(data, landcover, fabric, transitData, businessData, streetData, roadData, photo) {
   const terrainFn = makeTerrain(data.terrain);
   // The rivers need two masks with opposite biases. Everything that shapes or
   // dresses the landform reads the true OSM water outline, so no ground is left
@@ -1295,34 +651,38 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
   const waterCull = makeWaterIndex(data.water || [], { erosion: 12 });
   const yFn = (x, z) => surfaceHeight(x, z, terrainFn, waterIndex);
 
-  const density = makeDensityIndex(data.buildings || []);
-  const wooded = makeWoodIndex(landcover?.polys || []);
-  scene.add(makeGround(terrainFn, waterIndex, density, wooded));
-  scene.add(buildLandcover(landcover?.polys, yFn, waterIndex));
-
-  // Point State Park and the lawns nested inside it are drawn in full detail by
-  // buildPointStatePark. Left in the generic pass as well they land within a few
-  // centimetres of it and z-fight, which turns the whole Point into a dark plate.
+  groundAt = yFn;
+  const allBuildings = [...(data.buildings || []), ...(fabric?.buildings || [])];
+  const solids = buildingIndex(allBuildings);
   const pointRing = data.pointPark?.f;
-  const parkGeoms = [];
-  for (const p of data.parks) {
-    if (p.f.length < 4) continue;
-    if (pointRing) {
-      const [pcx, pcz] = footprintCentroid(p.f);
-      if (pointInPoly(pcx, pcz, pointRing)) continue;
-    }
-    try {
-      const g = flatPolygon(p.f, 0.5, yFn);
-      applyXZUvs(g, 0.012);
-      parkGeoms.push(tintTurf(g, [1, 1, 1]));
-    } catch {
-      /* skip bad poly */
-    }
-  }
-  if (parkGeoms.length) {
-    const parkMesh = new THREE.Mesh(mergeGeometries(parkGeoms, false), turfMat());
-    parkMesh.receiveShadow = true;
-    scene.add(parkMesh);
+
+  // One road network drives the painted streets, traffic, furniture and fronts.
+  const network = buildRoadNetwork(decodeRoads(roadData) || legacyRoads(data.streets || [], streetData), {
+    waterIndex,
+    isBlocked: solids,
+  });
+  network.blocked = solids;
+  const lamps = placeLamps(network, yFn, solids, waterIndex);
+  const maps = bakeWorldMaps({ buildings: allBuildings, network, yFn, lamps, cell: CONSTRAINED_GPU ? 20 : 10 });
+  const cover = bakeCoverMap(WORLD, CONSTRAINED_GPU ? 10 : 5, landcover?.polys || [], data.parks || []);
+  ground = createGround(yFn, waterIndex, createGroundMaterial(network, cover), { constrained: CONSTRAINED_GPU });
+  scene.add(ground, createHorizon(yFn));
+
+  const walkY = (x, z) => yFn(x, z) + CURB_HEIGHT;
+  const frontageFor = makeFrontage(network, solids);
+  const fronts = [];
+  function facadeFor(b, family, height, seed) {
+    const classify = frontageFor(b, family, height, footprintArea(b.f), seed);
+    const top = yFn(b.f[0][0], b.f[0][1]) + height;
+    return {
+      ground: walkY,
+      pitch: family === 'brick' || family === 'lowrise',
+      frontage(x, z, nx, nz, len) {
+        const kind = classify(x, z, nx, nz, len);
+        if ((kind === FRONT.shop || kind === FRONT.lobby || kind === FRONT.house) && len > 4) fronts.push({ x, z, nx, nz, len, kind, top });
+        return kind;
+      },
+    };
   }
 
   const waterGeoms = [];
@@ -1341,8 +701,6 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
     waterMesh.receiveShadow = true;
     scene.add(waterMesh);
   }
-  const foam = buildWaterEdges(data.water, yFn);
-  if (foam) scene.add(foam);
 
   const buckets = {
     lowrise: [],
@@ -1397,7 +755,7 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
       const tier = detailTier(b.f, height);
       const tint = buildingTint(b, cx, cz);
 
-      const { wall, trim, roofRing, roofY } = buildArticulatedBuilding({
+      const { wall, trim, far, roofRing, roofY } = buildArticulatedBuilding({
         footprint: b.f,
         height,
         baseY,
@@ -1406,15 +764,18 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
         floorH: spec.floorH,
         windowW: spec.windowW,
         skirt,
+        facade: facadeFor(b, family, height, seed),
       });
       if (!wall) continue;
 
       tintGeometry(wall, tint);
-      (buckets[family] ||= []).push(wall);
+      const near = [wall];
       if (trim) {
         tintGeometry(trim, trimTint(tint));
-        buckets[family].push(trim);
+        near.push(trim);
       }
+      if (far) tintGeometry(far, tint);
+      (buckets[family] ||= []).push({ x: cx, z: cz, near, far: far ? [far] : near });
 
       if (tier > 0) {
         const roof = buildRoofscape({
@@ -1427,14 +788,14 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
           roofRing,
           roofY,
         });
-        if (roof) roofGeoms.push(roof);
+        if (roof) roofGeoms.push({ x: cx, z: cz, geom: roof, weight: height });
       }
 
       if (!afloat) roofSubjects.push(b);
       tiers[tier] += 1;
       buildingCount += 1;
-    } catch {
-      /* skip degenerate */
+    } catch (err) {
+      if (!buildingCount) console.warn(err);
     }
   }
 
@@ -1463,6 +824,9 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
    * wall.
    */
   let fabricCount = 0;
+  const fabricBuckets = {};
+  // Too small to read in the river, so the reflection pass skips them.
+  const unreflected = [];
   if (fabric?.buildings?.length) {
     for (const b of fabric.buildings) {
       if (!b.f || b.f.length < 4) continue;
@@ -1488,11 +852,13 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
           floorH: spec.floorH,
           windowW: spec.windowW,
           skirt,
+          facade: facadeFor(b, family, height, footprintSeed(b.f)),
         });
         if (!wall) continue;
 
         tintGeometry(wall, buildingTint(b, ...footprintCentroid(b.f)));
-        (buckets[family] ||= []).push(wall);
+        const [fx, fz] = b.f[0];
+        (fabricBuckets[family] ||= []).push({ x: fx, z: fz, geom: wall, weight: height * height * footprintArea(b.f) });
         fabricCount += 1;
       } catch {
         /* skip degenerate */
@@ -1500,57 +866,24 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
     }
   }
 
-  const CHUNK = 800;
-  function addChunks(geoms, mat) {
-    for (let i = 0; i < geoms.length; i += CHUNK) {
-      const slice = geoms.slice(i, i + CHUNK);
-      const merged = mergeGeometries(slice, false);
-      if (!merged) continue;
-      const mesh = new THREE.Mesh(merged, mat);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      scene.add(mesh);
-      for (const g of slice) g.dispose();
-    }
+  buildingLod = createBuildingLod();
+  scene.add(buildingLod.root);
+  // Rare families get one city-wide batch so they cost a single draw call.
+  const cellFor = (items, size) => (items.length < 600 ? 1e6 : size);
+  for (const [name, items] of Object.entries(buckets)) {
+    if (materials.families[name]) buildingLod.addSwapped(items, materials.families[name].mat, { size: cellFor(items, 1600), range: CONSTRAINED_GPU ? 600 : 1100 });
   }
-
-  for (const [name, geoms] of Object.entries(buckets)) {
-    if (!materials.families[name]) continue;
-    addChunks(geoms, materials.families[name].mat);
+  for (const [name, items] of Object.entries(fabricBuckets)) {
+    buildingLod.addThinned(items, materials.families[name].mat, { size: cellFor(items, 2000), range: CONSTRAINED_GPU ? 1500 : 2600, keep: 0.35 });
   }
-
-  // The roofscapes were being generated and dropped: a quarter of a million
-  // triangles of overruns, plant, cooling towers and parapets built on every
-  // load and never merged into the scene. From a flyover, which is the angle
-  // this city is mostly seen from, that left every roof a bare slab, and a bare
-  // slab is most of what makes a building read as a box.
-  if (roofGeoms.length) addChunks(roofGeoms, createRoofscapeMaterial({ dayMode: DAY_MODE }));
+  // Overruns, plant and parapets; sub-pixel beyond a couple of kilometres.
+  if (roofGeoms.length) buildingLod.addThinned(roofGeoms, createRoofscapeMaterial({ dayMode: DAY_MODE }), { size: 2000, range: 900, keep: 0.3, limit: 2200 });
 
   scene.add(buildLandmarkMeshes(data.buildings, yFn, waterIndex, data.pointPark, waterCull));
-  scene.add(buildRooftopDetails(roofSubjects, yFn));
-  scene.add(buildStreetLights(data.streets || [], yFn, waterIndex, { dayMode: DAY_MODE }));
-  if (!DAY_MODE) buildStreetLightGlows(data.streets || [], yFn, waterIndex, scene);
-
-  const byRank = new Map();
-  for (const s of data.streets) {
-    const r = s.r ?? 1;
-    if (r >= 3) continue;
-    if (!byRank.has(r)) byRank.set(r, []);
-    const pts = byRank.get(r);
-    for (let i = 0; i < s.c.length - 1; i++) {
-      const a = s.c[i];
-      const b = s.c[i + 1];
-      const ya = yFn(a[0], a[1]) + 1.2;
-      const yb = yFn(b[0], b[1]) + 1.2;
-      pts.push(a[0], ya, a[1], b[0], yb, b[1]);
-    }
-  }
-  for (const [r, arr] of byRank) {
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
-    scene.add(new THREE.LineSegments(geom, roadLineMats[r] || roadLineMats[1]));
-  }
-  scene.add(buildRoadRibbons(data.streets || [], yFn, waterIndex));
+  const roofDetails = buildRooftopDetails(roofSubjects, yFn);
+  scene.add(roofDetails);
+  unreflected.push(roofDetails);
+  scene.add(buildOverpasses(network, data.bridges || [], yFn, waterIndex));
 
   const bridgeGroup = buildBridges(data.bridges || [], {
     yFn,
@@ -1562,16 +895,21 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
   });
   scene.add(bridgeGroup);
 
-  const trees = plantTrees(data.parks || [], terrainFn, waterIndex, yFn, wooded, pointRing);
-  if (trees) scene.add(trees);
+  trees = createTrees(placeTrees({
+    yFn, terrainFn, waterIndex, network, maps, cover, photo, exclude: pointRing,
+    extra: placeStreetTrees(network, solids, waterIndex), constrained: CONSTRAINED_GPU,
+  }), { constrained: CONSTRAINED_GPU });
+  scene.add(trees.root);
 
   placeLandmarkLabels(data, yFn);
 
-  const solids = buildingIndex([...(data.buildings || []), ...(fabric?.buildings || [])]);
-  cityLife = createCityLife(data, yFn, waterIndex, scene, CONSTRAINED_GPU, streetData, solids);
-  streetDetail=createStreetDetail(data,data.buildings,yFn,waterIndex,scene,CONSTRAINED_GPU);
+  cityLife = createCityLife(data, yFn, waterIndex, scene, CONSTRAINED_GPU,
+    { signals: streetData?.signals || [], roads: trafficRoads(network) }, solids, network);
+  streetDetail = createStreetDetail({ network, yFn, blocked: solids, lamps, fronts, constrained: CONSTRAINED_GPU });
+  lampGlows = createLampGlows(lamps);
+  scene.add(streetDetail.root, lampGlows);
   const stopWalking = () => { walker?.exit(); document.getElementById('walk-toggle').textContent = 'Walk the city'; };
-  walker = createWalker({camera, controls, canvas, scene, life: cityLife, yFn, waterIndex, buildings: data.buildings || [], onExit: stopWalking, collision: solids});
+  walker = createWalker({camera, controls, canvas, scene, life: cityLife, yFn, waterIndex, buildings: data.buildings || [], onExit: stopWalking, collision: solids, street: network});
   function walkAt(p) {
     anim = null;
     rotateMode = false;
@@ -1584,8 +922,13 @@ async function buildCity(data, landcover, fabric, transitData, businessData, str
   if(transitData)transit=createTransit(transitData,scene,yFn,focusAt);
   else document.getElementById('transit-info').textContent='Transit data unavailable. Reload to try again.';
   if(businessData)storefronts=createStorefronts(businessData,data.buildings,yFn,scene,walkAt);
-  dayCycle=createDayCycle({sky,scene,sun,hemi,fill,renderer,waterUniforms:materials.waterUniforms,sunDir:SUN_DIR,materials},()=>settings.weather,setWeather);
-  reflections=createRiverReflections(renderer,scene,camera,materials.waterUniforms,materials.waterMat,[weatherFx.root,transit?.root]);
+  dayCycle=createDayCycle({sky,scene,sun,hemi,fill,renderer,waterUniforms:materials.waterUniforms,sunDir:SUN_DIR,materials,camera,groundAt:yFn,lamps:[streetDetail.lampMaterial]},()=>settings.weather,setWeather);
+  scene.traverse((o) => {
+    for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) adoptMaterial(m);
+  });
+  reflections = createRiverReflections(renderer, scene, camera, materials.waterUniforms, materials.waterMat,
+    [weatherFx.root, transit?.root, cityLife.root, streetDetail.root, cityLife.signals.root, storefronts?.root, ...unreflected, ...LABELS.map((l) => l.line)],
+    waterVisibility(waterIndex), (on) => buildingLod.setCheap(on));
   document.getElementById('street-life').addEventListener('change',e=>{cityLife.root.visible=e.target.checked;});
   const total = buildingCount + fabricCount;
   layersEl.textContent = `buildings ${total.toLocaleString()} · live`;
@@ -1741,14 +1084,46 @@ function onResize() {
 window.addEventListener('resize', onResize);
 window.addEventListener('orientationchange', onResize);
 window.visualViewport?.addEventListener('resize', onResize);
-window.visualViewport?.addEventListener('scroll', onResize);
+window.visualViewport?.addEventListener('scroll', () => {
+  const { w, h } = viewportCssSize();
+  if (w !== viewW || h !== viewH) onResize();
+});
 onResize();
 
 let lastTick = performance.now();
+let settleNext = true;
+let shadowStale = 0;
+const focus = new THREE.Vector3();
+const lookDir = new THREE.Vector3();
+
+/** Camera-dependent scene state, run after the camera has moved this frame. */
+function updateView(force) {
+  if (!groundAt) return;
+  const cam = camera.position;
+  const below = Math.max(0, groundAt(cam.x, cam.z));
+  const viewDist = walker?.active ? 5 : cam.distanceTo(controls.target);
+  if (walker?.active || viewDist < 150) {
+    camera.getWorldDirection(lookDir);
+    focus.copy(cam).addScaledVector(lookDir, 120);
+  } else focus.copy(controls.target);
+  cityLife.setFocus(focus, force, camera);
+  ground.userData.update(cam, force);
+  cityLife.signals.root.visible = cam.y - below < 400;
+  if (storefronts) for (const g of storefronts.root.children) g.visible = g.position.distanceToSquared(cam) < 900 * 900;
+  buildingLod.update(cam, force);
+  const changed = trees.update(cam, below) | streetDetail.update(cam, below, force);
+  if (changed) shadowStale = shadowStale || 1;
+  // Coalesce shadow refreshes while tiles stream in.
+  if (shadowStale && (force || ++shadowStale > 20)) { shadows.invalidate(true); shadowStale = 0; }
+  shadows.update(camera, walker?.active ? cam : controls.target, viewDist, SUN_DIR, force);
+}
+
 function tick(now) {
   requestAnimationFrame(tick);
-  const dt = Math.min(0.05, (now - lastTick) / 1000);
+  const frameMs = now - lastTick;
+  const dt = Math.max(0, Math.min(0.05, frameMs / 1000));
   lastTick = now;
+  if (dayCycle) governor.frame(frameMs);
 
   const cw = Math.round(renderer.domElement.clientWidth);
   const ch = Math.round(renderer.domElement.clientHeight);
@@ -1772,26 +1147,34 @@ function tick(now) {
     controls.target.set(20, 50, -20);
   }
 
+  walker?.update(dt);
+  if (!walker?.active) controls.update();
+  camera.updateMatrixWorld();
+
   const night=dayCycle?.update(dt) ?? 0;
-  if (bloomPass) bloomPass.strength = 0.12 + night * 0.22;
+  if (bloomPass) {
+    bloomPass.strength = 0.08 + night * 0.4;
+    bloomPass.threshold = 1.8 - night * 1.1;
+  }
+  const force = settleNext && !!dayCycle;
+  if (force) settleNext = false;
+  updateView(force);
   cityLife?.update(dt,now*.001,night);
   transit?.update(dt);
   storefronts?.update(night);
-  walker?.update(dt);
-  streetDetail?.update(camera);
   materials.waterUniforms.uTime.value = now * 0.001;
-  weatherFx.update(dt, camera, now);
-  aimSun(controls.target);
-  focusLight.position.set(controls.target.x, 750, controls.target.z);
-  focusLight.target.position.copy(controls.target);
-  focusGlow.position.x = controls.target.x;
-  focusGlow.position.z = controls.target.z;
+  const bufferH = renderer.domElement.height;
+  weatherFx.update(dt, camera, bufferH);
+  if (lampGlows) {
+    lampGlows.visible = world.uNight.value.z > 0.01;
+    lampGlows.material.uniforms.uScale.value = bufferH / (2 * Math.tan((camera.fov * Math.PI) / 360));
+  }
 
-  if (!walker?.active) controls.update();
   reflections?.update(
     dt,
     !CONSTRAINED_GPU && QUALITY[settings.quality].reflection,
     QUALITY[settings.quality],
+    force,
   );
   renderer.setViewport(0,0,viewW,viewH);
   if (composer) {
@@ -1800,7 +1183,6 @@ function tick(now) {
   } else {
     renderer.render(scene, camera);
   }
-  camera.updateMatrixWorld();
   updateLabels(viewW, viewH);
   labelRenderer.render(scene, camera);
 }
@@ -1811,6 +1193,7 @@ requestAnimationFrame(tick);
     // Land cover, fabric, transit, storefronts, and street detail each fail soft.
     // A network error or broken JSON file drops that layer to its empty fallback
     // instead of leaving the loader stuck on the whole city.
+    const extras = Promise.all([fetchOptionalJson('./data/roads.json'), loadImagery(renderer, { constrained: CONSTRAINED_GPU })]);
     const loaded = await loadCityDatasets({
       city: './data/pittsburgh.json',
       landcover: './data/landcover.json',
@@ -1819,7 +1202,7 @@ requestAnimationFrame(tick);
       businesses: './data/strip-businesses.json',
       streets: './data/street-detail.json',
     });
-    await buildCity(loaded.city, loaded.landcover, loaded.fabric, loaded.transit, loaded.businesses, loaded.streets);
+    await buildCity(loaded.city, loaded.landcover, loaded.fabric, loaded.transit, loaded.businesses, loaded.streets, ...(await extras));
     applyQuality();
     setWeather(settings.weather);
     const start = viewFromHash() || 'mountwashington';
@@ -1834,6 +1217,13 @@ requestAnimationFrame(tick);
     }
     for (const btn of navEl.querySelectorAll('button[data-view]')) {
       btn.classList.toggle('active', btn.dataset.view === start);
+    }
+    if (BENCH) {
+      window.__city = {
+        camera, controls, renderer, scene, setWeather, world, walker, dayCycle, cityLife,
+        stopAnim() { anim = null; rotateMode = false; },
+        settle() { settleNext = true; dayCycle.settle(); weatherFx.settle(); },
+      };
     }
     loaderEl.classList.add('hide');
   } catch (err) {

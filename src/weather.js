@@ -1,174 +1,231 @@
 import * as THREE from 'three';
-
-const RAIN_MAX = 9000;
-const SNOW_MAX = 7000;
-const VOLUME = { x: 420, y: 280, z: 420 };
-
-function streakTexture() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 16;
-  canvas.height = 64;
-  const ctx = canvas.getContext('2d');
-  const g = ctx.createLinearGradient(0, 0, 0, 64);
-  g.addColorStop(0, 'rgba(236, 244, 255, 0)');
-  g.addColorStop(0.2, 'rgba(236, 244, 255, 0.85)');
-  g.addColorStop(1, 'rgba(236, 244, 255, 0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(5, 0, 6, 64);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function flakeTexture() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 32;
-  canvas.height = 32;
-  const ctx = canvas.getContext('2d');
-  const g = ctx.createRadialGradient(16, 16, 1, 16, 16, 14);
-  g.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
-  g.addColorStop(0.45, 'rgba(240, 246, 255, 0.55)');
-  g.addColorStop(1, 'rgba(240, 246, 255, 0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 32, 32);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function fillCloud(count, spread, speeds, pos, vel) {
-  for (let i = 0; i < count; i++) {
-    pos[i * 3] = (Math.random() - 0.5) * spread.x;
-    pos[i * 3 + 1] = (Math.random() - 0.5) * spread.y;
-    pos[i * 3 + 2] = (Math.random() - 0.5) * spread.z;
-    vel[i] = speeds.min + Math.random() * (speeds.max - speeds.min);
-  }
-}
+import { world, WORLD_UNIFORMS_GLSL, NOISE_GLSL, HAZE_GLSL } from './world-shading.js';
 
 /**
- * Camera-centred precipitation. The city is 15 km across, so a world-filling
- * particle field is wasted; a box that rides with the camera is enough to fill
- * the view at any heading.
+ * Precipitation that lives in the world.
+ *
+ * Every drop and flake has a fixed world-space path. The field is tiled and
+ * only the tiles around the camera are drawn, in three nested shells, so moving
+ * the camera gives true parallax and buildings occlude what falls behind them.
+ * Particles stop at the roof or ground beneath them, are lit by the sky and by
+ * street lights, and rain throws up splashes where it lands.
  */
+const VERT = /* glsl */ `
+${WORLD_UNIFORMS_GLSL}
+${NOISE_GLSL}
+${HAZE_GLSL}
+attribute vec4 aSeed;
+attribute float aShell;
+uniform float uSnow;
+uniform float uAmount;
+uniform float uPix;
+uniform vec3 uFocus;
+varying vec2 vQ;
+varying vec4 vCol;
+varying float vKind;
+void main() {
+  float size = aShell < 0.5 ? 22.0 : aShell < 1.5 ? 70.0 : 240.0;
+  vec3 box = vec3(size, size * 0.8, size);
+  float speed = mix(9.0, 1.3, uSnow) * (0.8 + 0.4 * aSeed.w);
+  vec3 vel = vec3(uWind.x, -speed, uWind.y) * vec3(mix(0.6, 0.8, uSnow), 1.0, mix(0.6, 0.8, uSnow));
+  vec3 p = aSeed.xyz * box + vel * uWx.w;
+  if (uSnow > 0.5) {
+    float ph = aSeed.w * 40.0;
+    p.x += sin(uWx.w * 1.3 + ph) * 0.35;
+    p.z += cos(uWx.w * 1.1 + ph * 1.7) * 0.35;
+  }
+  vec3 centre = cameraPosition + uFocus * size * 0.3;
+  p = centre + mod(p - centre + box * 0.5, box) - box * 0.5;
+  vec2 uv = (p.xz - uWorldRect.xy) * uWorldRect.zw;
+  float ground = textureLod(uHeightMap, uv, 0.0).g;
+  vec3 toCam = cameraPosition - p;
+  float dist = length(toCam);
+  vec3 V = toCam / dist;
+  vec3 rel = abs(p - centre) / (box * 0.5);
+  float edge = 1.0 - smoothstep(0.7, 1.0, max(rel.x, max(rel.y, rel.z)));
+  float alive = step(ground, p.y) * step(fract(aSeed.w * 7.13 + aSeed.x), uAmount);
+  float px = dist * uPix;
+  vec3 pos;
+  float alpha;
+  if (uSnow > 0.5) {
+    float r = 0.006 + 0.008 * aSeed.x * aSeed.y + 0.003;
+    r *= 1.0 + aShell * 1.2;
+    float rr = max(r, px * 0.9);
+    vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), V));
+    vec3 up = cross(V, right);
+    pos = p + (right * position.x + up * position.y) * rr;
+    alpha = 0.85 * clamp(r / rr * 1.5, 0.2, 1.0);
+  } else {
+    vec3 axis = normalize(vel);
+    float len = speed * 0.022 * (1.0 + aShell * 0.8);
+    float w = 0.0016 * (1.0 + aShell * 2.0);
+    float ww = max(w, px * 0.6);
+    vec3 right = normalize(cross(axis, V));
+    pos = p + right * position.x * ww + axis * position.y * len;
+    alpha = 0.22 * clamp(w / ww * 2.2, 0.3, 1.0);
+  }
+  alpha *= edge * alive * smoothstep(1.0, 3.0, dist) * (1.0 - aShell * 0.22);
+  float lamp = textureLod(uWorldMap, uv, 0.0).g * uNight.z * (1.0 - smoothstep(4.0, 16.0, p.y - ground));
+  vec3 lightC = uAmbient * 1.25 + uSunColor * 0.12 + vec3(1.0, 0.7, 0.4) * lamp * 0.9 + vec3(0.02, 0.022, 0.03);
+  vCol = vec4(wApplyHaze(lightC * mix(0.9, 1.15, uSnow), cameraPosition, p), alpha);
+  vQ = position.xy;
+  gl_Position = alpha < 0.003 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * viewMatrix * vec4(pos, 1.0);
+}`;
+
+const FRAG = /* glsl */ `
+uniform float uSnow;
+varying vec2 vQ;
+varying vec4 vCol;
+void main() {
+  float a = uSnow > 0.5
+    ? smoothstep(1.0, 0.25, length(vQ))
+    : (1.0 - abs(vQ.x)) * (1.0 - vQ.y * vQ.y);
+  gl_FragColor = vec4(vCol.rgb, vCol.a * a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
+const SPLASH_VERT = /* glsl */ `
+${WORLD_UNIFORMS_GLSL}
+${NOISE_GLSL}
+attribute vec4 aSeed;
+uniform float uAmount;
+uniform vec3 uFocus;
+varying vec2 vQ;
+varying vec4 vCol;
+void main() {
+  float t = uWx.w * 2.6 + aSeed.w * 10.0;
+  float age = fract(t);
+  vec2 jump = wHash2(aSeed.xy * 91.0 + floor(t));
+  vec2 c = cameraPosition.xz + uFocus.xz * 14.0;
+  vec2 xz = c + mod(jump * 44.0 - c, 44.0) - 22.0;
+  vec2 uv = (xz - uWorldRect.xy) * uWorldRect.zw;
+  vec2 hm = textureLod(uHeightMap, uv, 0.0).rg;
+  // Only on open ground, where the height field matches the surface.
+  float ok = step(hm.g - max(hm.r, 0.15), 0.6) * step(aSeed.z, uAmount);
+  vec3 p = vec3(xz.x, max(hm.r, 0.15) + 0.12, xz.y);
+  vec3 V = normalize(cameraPosition - p);
+  vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), V) + 1e-4);
+  float s = 0.025 + age * 0.04;
+  p += right * position.x * s + vec3(0.0, (position.y * 0.5 + 0.5) * s, 0.0);
+  vQ = position.xy;
+  float lamp = textureLod(uWorldMap, uv, 0.0).g * uNight.z;
+  vCol = vec4(uAmbient * 1.3 + vec3(1.0, 0.7, 0.4) * lamp, (1.0 - age) * 0.3 * ok * (1.0 - smoothstep(12.0, 28.0, distance(cameraPosition, p))));
+  gl_Position = ok < 0.5 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * viewMatrix * vec4(p, 1.0);
+}`;
+
+const SPLASH_FRAG = /* glsl */ `
+varying vec2 vQ;
+varying vec4 vCol;
+void main() {
+  vec2 q = vec2(vQ.x, vQ.y * 0.5 + 0.5);
+  // A brief soft burst of spray.
+  float crown = smoothstep(1.0, 0.0, length(q * vec2(1.0, 1.2))) * (0.6 + 0.4 * sin(atan(q.y, q.x + 1e-4) * 9.0));
+  gl_FragColor = vec4(vCol.rgb, vCol.a * crown);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
+// Shafts of rain or snow hanging under the cloud base, seen from the air.
+const CURTAIN_VERT = /* glsl */ `
+${WORLD_UNIFORMS_GLSL}
+attribute vec4 aSeed;
+uniform vec3 uFocus;
+varying vec2 vQ;
+varying vec4 vCol;
+varying float vSeed;
+void main() {
+  float span = 9000.0;
+  vec2 c = cameraPosition.xz;
+  vec2 w = aSeed.xy * span + uWind * uWx.w * 3.0;
+  vec2 xz = c + mod(w - c, span) - span * 0.5;
+  vec3 p = vec3(xz.x, 450.0, xz.y);
+  vec3 V = cameraPosition - p;
+  float d = length(V);
+  vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), V) + 1e-4);
+  p += right * position.x * (500.0 + 500.0 * aSeed.z) + vec3(0.0, position.y * 520.0, 0.0);
+  vQ = position.xy;
+  vSeed = aSeed.w;
+  vCol = vec4(uHazeColor * 0.82, smoothstep(500.0, 1600.0, d) * (1.0 - smoothstep(3200.0, 4500.0, d)));
+  gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+}`;
+const CURTAIN_FRAG = /* glsl */ `
+${WORLD_UNIFORMS_GLSL}
+uniform float uAmount;
+uniform float uSnow;
+varying vec2 vQ;
+varying vec4 vCol;
+varying float vSeed;
+void main() {
+  vec2 q = vec2(vQ.x * 0.35 + vQ.y * 0.05 + vSeed, vQ.y * 0.04 + uWx.w * mix(0.05, 0.012, uSnow));
+  float n = texture2D(uNoise, q).r * 0.7 + texture2D(uNoise, q * vec2(3.0, 1.0)).g * 0.3;
+  float m = (1.0 - smoothstep(0.2, 1.0, abs(vQ.x))) * (1.0 - smoothstep(0.3, 1.0, abs(vQ.y)));
+  gl_FragColor = vec4(vCol.rgb, vCol.a * m * smoothstep(0.35, 0.7, n) * 0.4 * uAmount);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
+function field(count, shells) {
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+  g.setIndex([0, 1, 2, 0, 2, 3]);
+  const seed = new Float32Array(count * 4), shell = new Float32Array(count);
+  let s = 12345;
+  const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < count; i++) {
+    for (let k = 0; k < 4; k++) seed[i * 4 + k] = rnd();
+    const r = rnd();
+    shell[i] = shells ? (r < 0.4 ? 0 : r < 0.75 ? 1 : 2) : 0;
+  }
+  g.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seed, 4));
+  g.setAttribute('aShell', new THREE.InstancedBufferAttribute(shell, 1));
+  g.instanceCount = count;
+  return g;
+}
+
+const MAX_DROPS = 26000;
+
 export function createWeatherFX() {
   const root = new THREE.Group();
   root.name = 'weather';
-  root.frustumCulled = false;
-
-  const rainPos = new Float32Array(RAIN_MAX * 3);
-  const rainVel = new Float32Array(RAIN_MAX);
-  fillCloud(RAIN_MAX, VOLUME, { min: 38, max: 72 }, rainPos, rainVel);
-  const rainGeom = new THREE.BufferGeometry();
-  rainGeom.setAttribute('position', new THREE.BufferAttribute(rainPos, 3).setUsage(THREE.DynamicDrawUsage));
-  rainGeom.setDrawRange(0, 0);
-  const rain = new THREE.Points(
-    rainGeom,
-    new THREE.PointsMaterial({
-      map: streakTexture(),
-      color: 0xeef4fb,
-      size: 24,
-      sizeAttenuation: false,
-      transparent: true,
-      opacity: 0.58,
-      depthWrite: false,
-      fog: false,
-      toneMapped: false,
-      blending: THREE.AdditiveBlending,
-    }),
-  );
-  rain.frustumCulled = false;
-  rain.renderOrder = 20;
-  rain.visible = false;
-  root.add(rain);
-
-  const snowPos = new Float32Array(SNOW_MAX * 3);
-  const snowVel = new Float32Array(SNOW_MAX);
-  fillCloud(SNOW_MAX, VOLUME, { min: 7, max: 16 }, snowPos, snowVel);
-  const snowGeom = new THREE.BufferGeometry();
-  snowGeom.setAttribute('position', new THREE.BufferAttribute(snowPos, 3).setUsage(THREE.DynamicDrawUsage));
-  snowGeom.setDrawRange(0, 0);
-  const snow = new THREE.Points(
-    snowGeom,
-    new THREE.PointsMaterial({
-      map: flakeTexture(),
-      color: 0xf7f9fd,
-      size: 7.5,
-      sizeAttenuation: true,
-      transparent: true,
-      opacity: 0.92,
-      depthWrite: false,
-      fog: false,
-      toneMapped: false,
-    }),
-  );
-  snow.frustumCulled = false;
-  snow.renderOrder = 20;
-  snow.visible = false;
-  root.add(snow);
-
-  let kind = 'sunny';
-  let particleScale = 1;
-  let rainN = 0;
-  let snowN = 0;
-
-  function applyCounts() {
-    rainN = kind === 'rain' ? Math.max(0, Math.floor(RAIN_MAX * particleScale)) : 0;
-    snowN = kind === 'snow' ? Math.max(0, Math.floor(SNOW_MAX * particleScale)) : 0;
-    rainGeom.setDrawRange(0, rainN);
-    snowGeom.setDrawRange(0, snowN);
-    rain.visible = rainN > 0;
-    snow.visible = snowN > 0;
-  }
-
+  const u = { ...world, uSnow: { value: 0 }, uAmount: { value: 1 }, uPix: { value: 0.001 }, uFocus: { value: new THREE.Vector3() } };
+  const make = (count, vs, fs, shells, order) => {
+    const m = new THREE.Mesh(field(count, shells), new THREE.ShaderMaterial({
+      uniforms: u, vertexShader: vs, fragmentShader: fs, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    m.frustumCulled = false;
+    m.renderOrder = order;
+    root.add(m);
+    return m;
+  };
+  const curtains = make(36, CURTAIN_VERT, CURTAIN_FRAG, false, 18);
+  const drops = make(MAX_DROPS, VERT, FRAG, true, 20);
+  const splashes = make(2500, SPLASH_VERT, SPLASH_FRAG, false, 19);
+  root.visible = false;
+  let kind = 'sunny', scale = 1, intensity = 0.8, level = 0;
+  const counts = () => {
+    drops.geometry.instanceCount = Math.floor(MAX_DROPS * Math.min(1, scale) * (kind === 'snow' ? 0.8 : 1));
+    splashes.visible = kind === 'rain';
+  };
   return {
     root,
-    setWeather(next) {
+    setWeather(next, amount = 0.8) {
+      if (next !== kind) level = 0;
       kind = next;
-      applyCounts();
+      intensity = amount;
+      root.visible = kind === 'rain' || kind === 'snow';
+      u.uSnow.value = kind === 'snow' ? 1 : 0;
+      counts();
     },
-    setParticleScale(scale) {
-      particleScale = scale;
-      applyCounts();
-    },
-    update(dt, camera, now) {
-      if (kind === 'sunny') return;
-      root.position.copy(camera.position);
-      const hx = VOLUME.x * 0.5;
-      const hy = VOLUME.y * 0.5;
-      const hz = VOLUME.z * 0.5;
-
-      if (kind === 'rain') {
-        for (let i = 0; i < rainN; i++) {
-          const o = i * 3;
-          rainPos[o + 1] -= rainVel[i] * dt;
-          rainPos[o] -= 12 * dt;
-          if (rainPos[o + 1] < -hy) {
-            rainPos[o + 1] += VOLUME.y;
-            rainPos[o] = (Math.random() - 0.5) * VOLUME.x;
-            rainPos[o + 2] = (Math.random() - 0.5) * VOLUME.z;
-          }
-          if (rainPos[o] < -hx) rainPos[o] += VOLUME.x;
-        }
-        rainGeom.attributes.position.needsUpdate = true;
-      } else if (kind === 'snow') {
-        const t = now * 0.001;
-        for (let i = 0; i < snowN; i++) {
-          const o = i * 3;
-          snowPos[o + 1] -= snowVel[i] * dt;
-          snowPos[o] += Math.sin(t * 0.7 + i * 0.37) * 6.5 * dt;
-          snowPos[o + 2] += Math.cos(t * 0.55 + i * 0.21) * 4.5 * dt;
-          if (snowPos[o + 1] < -hy) {
-            snowPos[o + 1] += VOLUME.y;
-            snowPos[o] = (Math.random() - 0.5) * VOLUME.x;
-            snowPos[o + 2] = (Math.random() - 0.5) * VOLUME.z;
-          }
-          if (snowPos[o] > hx) snowPos[o] -= VOLUME.x;
-          if (snowPos[o] < -hx) snowPos[o] += VOLUME.x;
-          if (snowPos[o + 2] > hz) snowPos[o + 2] -= VOLUME.z;
-          if (snowPos[o + 2] < -hz) snowPos[o + 2] += VOLUME.z;
-        }
-        snowGeom.attributes.position.needsUpdate = true;
-      }
+    setParticleScale(s) { scale = s; counts(); },
+    settle() { level = 1; },
+    update(dt, camera, viewH = 800) {
+      if (!root.visible) return;
+      level = Math.min(1, level + dt * 0.8);
+      u.uAmount.value = (0.25 + 0.75 * intensity) * level;
+      u.uPix.value = (2 * Math.tan((camera.fov * Math.PI) / 360)) / viewH;
+      camera.getWorldDirection(u.uFocus.value);
+      curtains.visible = camera.position.y > 60;
     },
   };
 }
@@ -190,6 +247,17 @@ export const WEATHER_LOOK = {
     env: 0.42,
     flow: 1.0,
     precip: 0,
+    cloud: 0.3, haze: 0.000055, wet: 0, snowCover: 0,
+  },
+  cloudy: {
+    horizon: 0xc4ccd4, zenith: 0x8e9aa8, glow: 0x9aa4ae, city: 0x8a949e, fog: 0xaab4be, fogDensity: 0.00012,
+    clear: 0xaab4be, sun: 0.9, sunColor: 0xe6eaf0, hemi: 0.62, fill: 0.2, exposure: 1.0, env: 0.3, flow: 1.1, precip: 0,
+    cloud: 0.92, haze: 0.00017, wet: 0, snowCover: 0,
+  },
+  fog: {
+    horizon: 0xc0c6cc, zenith: 0xa4acb4, glow: 0x9aa4ae, city: 0x8a949e, fog: 0xb4bcc4, fogDensity: 0.0006,
+    clear: 0xb4bcc4, sun: 0.6, sunColor: 0xe6eaf0, hemi: 0.62, fill: 0.2, exposure: 1.0, env: 0.3, flow: 0.8, precip: 0,
+    cloud: 1.0, haze: 0.0016, wet: 0.25, snowCover: 0,
   },
   rain: {
     horizon: 0x8aa0b4,
@@ -207,6 +275,7 @@ export const WEATHER_LOOK = {
     env: 0.22,
     flow: 1.35,
     precip: 1,
+    cloud: 1.0, haze: 0.0006, wet: 1, snowCover: 0,
   },
   snow: {
     horizon: 0xd8e2ec,
@@ -224,6 +293,7 @@ export const WEATHER_LOOK = {
     env: 0.28,
     flow: 0.72,
     precip: 2,
+    cloud: 1.0, haze: 0.0007, wet: 0.3, snowCover: 1,
   },
 };
 

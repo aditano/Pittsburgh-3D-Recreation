@@ -59,5 +59,5 @@ export function createTransit(data,scene,yFn,onFocus){
  select.value='none';
  filter();
  document.getElementById('focus-route').addEventListener('click',()=>{const r=records.find(r=>r.route.id===select.value);if(r?.paths[0]){const p=samplePath(r.paths[0],r.paths[0].length*.5);onFocus([p.x,p.z]);}});
- return {root,feedStatus:status,update(dt){for(const r of records){if(!r.group.visible)continue;for(const a of r.models){a.d=(a.d+dt*(r.route.type==='rail'?13:7))%a.path.length;const p=samplePath(a.path,a.d);a.mesh.position.set(p.x,Math.max(2,yFn(p.x,p.z))+1.2,p.z);a.mesh.rotation.y=p.heading;}}}};
+ return {root,feedStatus:status,update(dt){for(const r of records){if(!r.group.visible)continue;for(const a of r.models){a.d=(a.d+dt*(r.route.type==='rail'?13:7))%a.path.length;const p=samplePath(a.path,a.d);a.mesh.position.set(p.x,Math.max(0.5,yFn(p.x,p.z)),p.z);a.mesh.rotation.y=p.heading;}}}};
 }

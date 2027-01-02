@@ -79,7 +79,7 @@ function targetExtent(renderer, quality) {
   return { width, height };
 }
 
-export function createRiverReflections(renderer, scene, camera, uniforms, waterMaterial, excluded) {
+export function createRiverReflections(renderer, scene, camera, uniforms, waterMaterial, excluded, isVisible = null, setCheap = null) {
   const mirror = new THREE.Object3D();
   mirror.rotation.x = -Math.PI / 2;
   mirror.position.y = 0.3;
@@ -103,6 +103,8 @@ export function createRiverReflections(renderer, scene, camera, uniforms, waterM
   let targetKey = '';
   let useHalfFloat = null;
   let elapsed = 0;
+  let valid = false;
+  const lastView = new THREE.Matrix4();
   const hidden = [];
   scene.traverse((object) => {
     if (object.material === waterMaterial) hidden.push(object);
@@ -133,6 +135,7 @@ export function createRiverReflections(renderer, scene, camera, uniforms, waterM
     uniforms.uReflection.value = renderTarget.texture;
     if (uniforms.uReflectionTexel) uniforms.uReflectionTexel.value.set(1 / width, 1 / height);
     targetKey = key;
+    valid = false;
     return { samples };
   }
 
@@ -159,6 +162,9 @@ export function createRiverReflections(renderer, scene, camera, uniforms, waterM
     virtualCamera.far = camera.far;
     virtualCamera.updateMatrixWorld();
     virtualCamera.projectionMatrix.copy(camera.projectionMatrix);
+    // Overscan so distortion and small camera moves never sample past the edge.
+    virtualCamera.projectionMatrix.elements[0] *= 0.9;
+    virtualCamera.projectionMatrix.elements[5] *= 0.9;
 
     textureMatrix.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
     textureMatrix.multiply(virtualCamera.projectionMatrix);
@@ -178,6 +184,7 @@ export function createRiverReflections(renderer, scene, camera, uniforms, waterM
     projectionMatrix.elements[6] = clipPlane.y;
     projectionMatrix.elements[10] = clipPlane.z + 1 - 0.003;
     projectionMatrix.elements[14] = clipPlane.w;
+    virtualCamera.projectionMatrixInverse.copy(projectionMatrix).invert();
 
     const objects = [...hidden, ...excluded.filter(Boolean)];
     const visibility = objects.map((object) => object.visible);
@@ -193,11 +200,14 @@ export function createRiverReflections(renderer, scene, camera, uniforms, waterM
     renderer.xr.enabled = false;
     renderer.shadowMap.autoUpdate = false;
     try {
+      setCheap?.(true);
       renderer.setRenderTarget(renderTarget);
       renderer.clear();
       renderer.render(scene, virtualCamera);
       uniforms.uReflectionMatrix.value.copy(textureMatrix).multiply(inverse);
+      valid = true;
     } finally {
+      setCheap?.(false);
       renderer.toneMapping = tone;
       renderer.xr.enabled = xr;
       renderer.shadowMap.autoUpdate = shadows;
@@ -210,20 +220,27 @@ export function createRiverReflections(renderer, scene, camera, uniforms, waterM
   }
 
   return {
-    update(dt, enabled, quality) {
-      uniforms.uReflectionMix.value = enabled ? 1 : 0;
-      if (!enabled || !quality) return;
+    invalidate() { valid = false; },
+    update(dt, enabled, quality, force = false) {
+      if (!enabled || !quality) { uniforms.uReflectionMix.value = 0; valid = false; return; }
       const { samples } = ensureTarget(quality);
       const blur = samples >= 2 ? 0 : quality.reflectionScale >= 0.9 ? 0.75 : 1.2;
       if (uniforms.uReflectionBlur) uniforms.uReflectionBlur.value = blur;
-      const hz = quality.reflectionHz || 0;
-      if (hz > 0) {
-        elapsed += dt;
-        if (elapsed < 1 / hz) return;
-        elapsed = 0;
-      }
+      if (isVisible && !force && !isVisible()) { uniforms.uReflectionMix.value = valid ? 1 : 0; return; }
       camera.updateMatrixWorld();
+      // A stale capture reprojected under a moving camera swims and pops at
+      // its edges, so any camera motion refreshes it on the same frame. The
+      // throttle only applies while the camera is still.
+      const e = camera.matrixWorld.elements, l = lastView.elements;
+      let moved = false;
+      for (let i = 0; i < 16; i++) if (Math.abs(e[i] - l[i]) > 1e-4) { moved = true; break; }
+      const hz = quality.reflectionHz || 0;
+      elapsed += dt;
+      if (valid && !moved && !force && hz > 0 && elapsed < 1 / Math.min(hz, 10)) return;
+      elapsed = 0;
+      lastView.copy(camera.matrixWorld);
       capture();
+      uniforms.uReflectionMix.value = valid ? 1 : 0;
     },
     dispose() {
       renderTarget?.dispose();

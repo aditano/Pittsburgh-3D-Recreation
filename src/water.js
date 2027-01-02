@@ -259,7 +259,7 @@ export function createWaterMaterial({ dayMode = true } = {}) {
   // environment probe's specular contribution is replaced in the shader instead;
   // its irradiance is kept, since that skylight is real.
   const mat = new THREE.MeshStandardMaterial({
-    color: dayMode ? 0x2f3a35 : 0x081014,
+    color: dayMode ? 0x3d4433 : 0x081014,
     roughness: dayMode ? 0.28 : 0.26,
     metalness: 0.0,
     transparent: true,
@@ -340,6 +340,10 @@ export function createWaterMaterial({ dayMode = true } = {}) {
            float radius=length(f),ring=sin((radius-age*.65)*48.0)*exp(-abs(radius-age*.65)*24.0)*(1.0-age);
            rField.slope+=normalize(f+vec2(.001))*ring*.025*fineWeight;
          }
+         // Drone footage shows a calm, silty surface; calm the broad swell.
+         rField.slope *= 0.55;
+         rField.chop *= 0.5;
+         rField.shade = 0.5 + (rField.shade - 0.5) * 0.5;
          vec3 rNormalW = normalize(vec3(
            -(rField.slope.x * rFlow.x + rField.slope.y * rAcross.x),
            1.0,
@@ -406,15 +410,18 @@ export function createWaterMaterial({ dayMode = true } = {}) {
            // patch takes the mirror direction alone. On a river that difference
            // is most of the visible mottling, because up is bright sky and the
            // mirror direction is usually the dark far bank.
-           vec3 refl = normalize(mix(reflect(-rViewW, rNormalW), rNormalW, 0.03 + rField.chop * 0.20));
+           vec3 refl = normalize(mix(reflect(-rViewW, rNormalW), rNormalW, 0.06 + rField.chop * 0.2));
            vec3 reflected=riverSurround(refl);
            if(uReflectionMix>.5){
              vec4 projected=uReflectionMatrix*vec4(vWorldPos,1.0);
              vec2 uv=projected.xy/projected.w;
-             uv+=rField.slope*.035;
-             float edge=smoothstep(0.0,.04,uv.x)*smoothstep(0.0,.04,uv.y)*smoothstep(0.0,.04,1.0-uv.x)*smoothstep(0.0,.04,1.0-uv.y);
-             vec3 captured=sampleRiverReflection(uv);
-             reflected=mix(reflected,captured,edge*.88);
+             uv+=rField.slope*.06;
+             float edge=smoothstep(0.0,.02,uv.x)*smoothstep(0.0,.02,uv.y)*smoothstep(0.0,.02,1.0-uv.x)*smoothstep(0.0,.02,1.0-uv.y);
+             // Ripples stretch reflections toward the viewer.
+             vec3 captured=min(sampleRiverReflection(uv),vec3(12.0))*.4;
+             captured+=min(texture2D(uReflection,clamp(uv+vec2(0.0,.012),vec2(.001),vec2(.999))).rgb,vec3(12.0))*.3;
+             captured+=min(texture2D(uReflection,clamp(uv-vec2(0.0,.012),vec2(.001),vec2(.999))).rgb,vec3(12.0))*.3;
+             reflected=mix(reflected,captured,edge*mix(.85,.55,uWaterDay));
            }
            reflectedLight.indirectSpecular = reflected * fres;
          }

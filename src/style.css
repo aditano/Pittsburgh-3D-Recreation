@@ -487,3 +487,11 @@ body {
  .mobile-ui .mobile-dock {width:420px;left:50%;right:auto;transform:translateX(-50%);}
  .mobile-ui .mobile-sheet[open] {width:540px;left:50%;right:auto;transform:translateX(-50%);max-height:75dvh;}
 }
+
+.live-row {margin-top:12px;}
+.city-tools #live-now, #live-now {width:100%;cursor:pointer;border:1px solid #f0c76399;border-radius:6px;color:#f0c763;font-weight:600;}
+#live-now[aria-pressed="true"] {background:#f0c76326;}
+#live-now[aria-pressed="true"]::before {content:"";display:inline-block;width:7px;height:7px;margin-right:7px;border-radius:50%;background:#ff5a4f;vertical-align:1px;}
+#live-status {margin:8px 0 0;font-size:11px;line-height:1.45;color:#c9d4dd;}
+#live-status:empty {display:none;}
+.mobile-sheet .hud-weather button.active {border-color:#f0c763;color:#f0c763;background:#3d3828;}

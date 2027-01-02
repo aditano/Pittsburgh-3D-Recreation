@@ -12,6 +12,8 @@ Inspired by [Daniel Farinax’s San Francisco Three.js city loop](https://x.com/
 - **City of Bridges**: Roberto Clemente, Andy Warhol, Rachel Carson, Fort Pitt, and others
 - **Terrain**: soft hills for Mount Washington / North Side / Oakland
 - **Camera presets**: Aerial · Downtown · The Point · Bridges · Oakland · Rotate
+- **Controls**: left-drag orbits, right-drag pans across the ground at a fixed height, scroll zooms
+- **Pittsburgh now**: matches the current Pittsburgh time and weather
 
 ## Run locally
 
@@ -44,6 +46,9 @@ City geometry lives in `public/data/pittsburgh.json` (generated from OpenStreetM
 - **Time and weather:** a continuous 24-hour lighting cycle (12 real minutes),
   time scrubber, pause/resume, stars, sunset colors, illuminated facades and
   street lamps, headlights, and an optional 90-second sunny/rain/snow cycle.
+  **Pittsburgh now** follows the real local clock and fetches current weather
+  from Open-Meteo (National Weather Service as fallback) every ten minutes.
+  Rain and snow fall in the world, wet the ground and settle on roofs.
 - **Street life:** instanced cars travel connected OSM road segments with lane
   offsets, mapped one-way restrictions, car-following gaps and controlled
   intersections; pedestrians walk alongside roads. This remains an ambient
@@ -69,7 +74,7 @@ snapshot; this application does not claim to show current service alerts.
 ```sh
 curl -L https://www.rideprt.org/developerresources/GTFS.zip -o /tmp/GTFS.zip
 python scripts/import-transit.py /tmp/GTFS.zip
-node scripts/test-city-life.mjs
+npm test
 npm run build
 ```
 
@@ -81,6 +86,7 @@ terrain and detailed building geometry remain the geographic foundation.
 
 ## Visual fidelity notes
 
+See [`docs/realism.md`](docs/realism.md) for the current renderer and its photo and video references.
 See [`docs/AUDIT.md`](docs/AUDIT.md) for a Playwright-based visual audit (1280×800,
 SwiftShader) and before/after screenshots under `docs/screenshots/`. Facades,
 water, bridges, trees and sky remain procedural; no copyrighted textures are
@@ -91,37 +97,37 @@ bundled. External data licenses are listed under [License](#license).
 - USGS-derived elevation is now resampled from the original Terrarium tiles at
   **10 m** spacing (previously 40 m), with **1,823,173 samples** and no data gaps.
   This improves use of the existing elevation source, not its underlying survey
-  accuracy. Downtown terrain meshes use 10 m spacing on desktop; outlying ground
+  accuracy. Terrain near the camera uses 10 m spacing on desktop; distant ground
   and constrained devices use a lighter mesh.
 - Desktop facade atlases are **1024 × 1024** (previously 512 × 512), with mipmaps
-  and anisotropic filtering. Phones retain 512-pixel atlases. Partitioned nearby
-  detail adds projecting sills/lintels, doors, sidewalks, curbs and lane markings.
+  and anisotropic filtering. Phones retain 512-pixel atlases. Roads, sidewalks and
+  markings are drawn in the ground shader, and nearby detail adds curbs, shopfronts and street furniture.
   These treatments follow the mapped footprints and remain procedural.
 - A shared planar reflection captures the actual skyline and bridges in the
   water. Ultra refreshes a full-resolution target every frame (multisampled
   when the color buffer is 8-bit, otherwise a 3×3 blur — half-float MSAA comes
-  back black on ANGLE). High is about half resolution at 30 Hz, Medium about a
-  third at 12 Hz, and Low plus phones keep the analytic sky reflection. Rain
+  back black on ANGLE). High is 40% resolution and Medium about a third. Both
+  refresh every frame while the camera moves and up to 10 Hz at rest, and Low plus phones keep the analytic sky reflection. Rain
   rings, fine wind ripples, Fresnel reflectance and sky colors respond to
   conditions. The rivers are pool-stage water, not ocean waves; this is visual
   simulation rather than a hydrological model.
-- Day and night now share a separate window-emission mask. Street lamps,
+- Windows light individually after dark. Street lamps,
   illuminated business signs and vehicle headlights respond to darkness.
-  Street-level shadows concentrate around the walking camera for finer detail.
-- **3,804 mapped roads and 526 OSM signal nodes** underpin the core traffic
+  Two cached shadow cascades cover the near view and the wider city.
+- **9,320 mapped OSM ways and 526 OSM signal nodes** underpin the road
   network. Nearby heads share a controller. Two opposing phases alternate
   green/yellow with all-red clearance; cars brake for red signals and queue
   behind leaders. Signal timings and lane assignments are illustrative, not
   Pittsburgh's actual traffic-engineering plans. Crosswalks and stop bars are
-  procedurally placed at those controlled approaches.
+  procedurally placed at junctions.
 
 Reference photograph used for skyline, river reflectance and urban-fabric
 comparison: [Terminal 21 downtown Pittsburgh aerial](https://www.liveterminal21.com/).
 The photograph is reference-only and is not redistributed in this repository.
 Additional geographic context: [City of Pittsburgh GIS](https://www.pittsburghpa.gov/Business-Development/Geographic-Information-Systems-Mapping-Open-Data/Geographic-Information-System-GIS-Mapping)
 and [Allegheny County building-footprint documentation](https://data.wprdc.org/dataset/allegheny-county-building-footprint-locations).
-Existing OSM building footprints remain the model geometry; county imagery was
-not substituted or claimed as new photogrammetry.
+Existing OSM building footprints remain the model geometry. Public-domain
+orthoimagery colours the ground and guides tree placement; it is not photogrammetry.
 
 Refresh road metadata/signals with `node scripts/import-street-detail.mjs --refresh`.
 Rebuild terrain from the cached elevation source with `node scripts/build-terrain.mjs`.
@@ -136,4 +142,6 @@ Third-party map data and models keep their own licenses. This GPL grant does not
 
 - OpenStreetMap extracts, and the city model derived from them (buildings, streets, parks, water, bridges, and related geometry), are © OpenStreetMap contributors and available under the [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/).
 - The elevation grid is resampled from AWS Terrain Tiles (Terrarium encoding of USGS 3DEP bare-earth elevation). USGS 3DEP data is United States government work in the public domain.
+- Ground imagery is USDA/USGS orthoimagery from [The National Map](https://www.usgs.gov/programs/national-geospatial-program/national-map), in the public domain.
+- Live weather is requested at runtime from [Open-Meteo](https://open-meteo.com/) (CC BY 4.0) or the [National Weather Service](https://www.weather.gov/documentation/services-web-api).
 - The bundled transit snapshot is Pittsburgh Regional Transit GTFS and remains under [PRT's terms](https://www.rideprt.org/business-center/developer-resources/).
