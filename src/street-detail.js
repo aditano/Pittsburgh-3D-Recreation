@@ -178,7 +178,8 @@ export function createStreetDetail({ network, yFn, blocked, lamps, fronts, const
   d.rotation.order = 'YXZ';
   const col = new THREE.Color();
 
-  function buildTile(ti, tj) {
+  // A generator, so a dense tile can be spread over several frames.
+  function* buildTile(ti, tj) {
     const k = tk(ti, tj), items = {};
     const mine = (x, z) => Math.floor(x / TILE) === ti && Math.floor(z / TILE) === tj;
     const put = (kind, x, y, z, h, sx = 1, sy = 1, sz = 1, c = null, pitch = 0) => {
@@ -194,6 +195,7 @@ export function createStreetDetail({ network, yFn, blocked, lamps, fronts, const
     }
     const kerb = [];
     for (const s of segB.get(k) || []) {
+      yield;
       if (!s.walk) continue;
       const at = (t, o) => [s.a[0] + s.ux * t - s.uz * o, s.a[1] + s.uz * t + s.ux * o];
       const urban = isDowntown(s.a[0], s.a[1]) || isStrip(s.a[0], s.a[1]);
@@ -267,6 +269,7 @@ export function createStreetDetail({ network, yFn, blocked, lamps, fronts, const
       }
     }
     // Relief on building fronts.
+    yield;
     for (const f of frontB.get(k) || []) {
       const h = Math.atan2(f.nx, f.nz), tx = f.nz, tz = -f.nx;
       const along = (u) => [f.x + tx * (u - f.len / 2), f.z + tz * (u - f.len / 2)];
@@ -312,7 +315,7 @@ export function createStreetDetail({ network, yFn, blocked, lamps, fronts, const
       b.nv += (src.p.length / 3) * count; b.ni += src.i.length * count;
     }
     for (const [mat, b] of batches) {
-      const P = new Float32Array(b.nv * 3), N = new Float32Array(b.nv * 3), C = new Float32Array(b.nv * 3), U = new Float32Array(b.nv * 2), I = new Uint32Array(b.ni);
+      const P = new Float32Array(b.nv * 3), N = new Float32Array(b.nv * 3), C = new Float32Array(b.nv * 3), U = mat === shadowMat ? new Float32Array(b.nv * 2) : null, I = new Uint32Array(b.ni);
       let vo = 0, io = 0;
       for (const [src, it, count] of b.list) {
         const nv = src.p.length / 3;
@@ -332,10 +335,11 @@ export function createStreetDetail({ network, yFn, blocked, lamps, fronts, const
             N[o + 1] = e[q + 1] * nx + e[q + 5] * ny + e[q + 9] * nz;
             N[o + 2] = e[q + 2] * nx + e[q + 6] * ny + e[q + 10] * nz;
             if (src.c) { C[o] = src.c[a] * cr; C[o + 1] = src.c[a + 1] * cg; C[o + 2] = src.c[a + 2] * cb; }
-            if (src.uv) { U[(vo + v) * 2] = src.uv[v * 2]; U[(vo + v) * 2 + 1] = src.uv[v * 2 + 1]; }
+            if (U && src.uv) { U[(vo + v) * 2] = src.uv[v * 2]; U[(vo + v) * 2 + 1] = src.uv[v * 2 + 1]; }
           }
           for (let t = 0; t < src.i.length; t++) I[io++] = src.i[t] + vo;
           vo += nv;
+          if (k % 8 === 7) yield;
         }
       }
       const geo = new THREE.BufferGeometry();
@@ -353,6 +357,7 @@ export function createStreetDetail({ network, yFn, blocked, lamps, fronts, const
       g.add(m);
     }
     if (kerb.length) {
+      yield;
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(kerb, 3));
       geo.computeVertexNormals();
@@ -365,30 +370,49 @@ export function createStreetDetail({ network, yFn, blocked, lamps, fronts, const
 
   const live = new Map();
   const R = constrained ? 160 : 240;
+  let job = null, near = false;
+  const finish = (k, g) => { live.set(k, g); root.add(g); };
   return {
     root,
     lampMaterial: bulb,
     /** Returns true when tiles changed. */
     update(cam, groundY, all = false) {
       let changed = false;
-      const near = cam.y - groundY < 200;
+      near = cam.y - groundY < (near && !all ? 230 : 200);
       const want = new Set();
       if (near) {
         const ci = Math.floor(cam.x / TILE), cj = Math.floor(cam.z / TILE), n = Math.ceil(R / TILE);
         const todo = [];
         for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
           const dist = Math.hypot((ci + i + 0.5) * TILE - cam.x, (cj + j + 0.5) * TILE - cam.z);
-          if (dist > R + TILE * 0.5) continue;
+          if (dist > R + TILE * 0.5 + (!all && live.has(tk(ci + i, cj + j)) ? 40 : 0)) continue;
           const k = tk(ci + i, cj + j);
           want.add(k);
           if (!live.has(k)) todo.push([dist, ci + i, cj + j, k]);
         }
         todo.sort((a, b) => a[0] - b[0]);
-        for (const [, i, j, k] of all ? todo : todo.slice(0, 1)) {
-          const g = buildTile(i, j);
-          live.set(k, g); root.add(g); changed = true;
+        if (all) {
+          job = null;
+          for (const [, i, j, k] of todo) {
+            const it = buildTile(i, j);
+            let r = it.next();
+            while (!r.done) r = it.next();
+            finish(k, r.value); changed = true;
+          }
+        } else {
+          if (job && !want.has(job.k)) job = null;
+          const end = performance.now() + 2.5;
+          while (performance.now() < end) {
+            if (!job) {
+              const next = todo.shift();
+              if (!next) break;
+              job = { k: next[3], it: buildTile(next[1], next[2]) };
+            }
+            const r = job.it.next();
+            if (r.done) { finish(job.k, r.value); job = null; changed = true; }
+          }
         }
-      }
+      } else job = null;
       for (const [k, g] of live) {
         if (want.has(k)) continue;
         root.remove(g);

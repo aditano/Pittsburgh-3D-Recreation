@@ -413,13 +413,23 @@ export function createGroundMaterial(network, cover) {
   });
 }
 
-function terrainGeometry(heightFn, waterIndex, x0, z0, w, d, step) {
+function finishNow(job) {
+  let r = job.next();
+  while (!r.done) r = job.next();
+  return r.value;
+}
+
+// A generator, so chunks streamed in while flying never stall a frame.
+function* terrainGeometry(heightFn, waterIndex, x0, z0, w, d, step) {
   const nx = Math.ceil(w / step), nz = Math.ceil(d / step);
   const sx = w / nx, sz = d / nz;
   const n = (nx + 1) * (nz + 1), rim = 2 * (nx + nz) + 4;
   const pos = new Float32Array((n + rim) * 3), nor = new Float32Array((n + rim) * 3), bank = new Float32Array(n + rim);
   const hs = new Float32Array((nx + 3) * (nz + 3));
-  for (let j = -1; j <= nz + 1; j++) for (let i = -1; i <= nx + 1; i++) hs[(j + 1) * (nx + 3) + i + 1] = heightFn(x0 + i * sx, z0 + j * sz);
+  for (let j = -1; j <= nz + 1; j++) {
+    for (let i = -1; i <= nx + 1; i++) hs[(j + 1) * (nx + 3) + i + 1] = heightFn(x0 + i * sx, z0 + j * sz);
+    if (j % 8 === 0) yield;
+  }
   for (let j = 0; j <= nz; j++) {
     for (let i = 0; i <= nx; i++) {
       const v = j * (nx + 1) + i, h = (j + 1) * (nx + 3) + i + 1;
@@ -431,6 +441,7 @@ function terrainGeometry(heightFn, waterIndex, x0, z0, w, d, step) {
       bank[v] = waterIndex.inside(x, z) ? 1 : waterIndex.bankStrength(x, z);
     }
   }
+  yield;
   const idx = new Uint32Array(nx * nz * 6 + rim * 12);
   let o = 0;
   const tri = (a, b, c) => { idx[o++] = a; idx[o++] = b; idx[o++] = c; };
@@ -471,7 +482,7 @@ export function createGround(heightFn, waterIndex, material, { constrained = fal
   group.name = 'ground';
   const CH = 2000, chunks = [];
   const addChunk = (x0, z0, w, d, step) => {
-    const coarse = terrainGeometry(heightFn, waterIndex, x0, z0, w, d, step * (constrained ? 1.6 : 1));
+    const coarse = finishNow(terrainGeometry(heightFn, waterIndex, x0, z0, w, d, step * (constrained ? 1.6 : 1)));
     const m = new THREE.Mesh(coarse, material);
     m.receiveShadow = true;
     m.matrixAutoUpdate = false;
@@ -493,19 +504,26 @@ export function createGround(heightFn, waterIndex, material, { constrained = fal
     last.copy(cam);
     clock++;
     pending = false;
-    let budget = all ? 99 : 1;
+    const end = performance.now() + 2;
     for (const c of chunks) {
       const dx = Math.max(c.x0 - cam.x, 0, cam.x - c.x0 - c.w), dz = Math.max(c.z0 - cam.z, 0, cam.z - c.z0 - c.d);
       const dist = Math.hypot(dx, dz, Math.max(0, cam.y - 100));
       if (dist < (constrained ? 350 : 600)) {
         c.used = clock;
         if (!c.fine) {
-          if (budget-- <= 0) { pending = true; continue; }
-          c.fine = terrainGeometry(heightFn, waterIndex, c.x0, c.z0, c.w, c.d, (constrained ? 20 : 10) * (c.w > 1000 ? 2 : 1));
+          c.job ||= terrainGeometry(heightFn, waterIndex, c.x0, c.z0, c.w, c.d, (constrained ? 20 : 10) * (c.w > 1000 ? 2 : 1));
+          if (all) c.fine = finishNow(c.job);
+          else while (!c.fine && performance.now() < end) {
+            const r = c.job.next();
+            if (r.done) c.fine = r.value;
+          }
+          if (!c.fine) { pending = true; continue; }
+          c.job = null;
         }
         c.m.geometry = c.fine;
       } else if (dist > (constrained ? 450 : 750)) {
         c.m.geometry = c.coarse;
+        c.job = null;
         if (c.fine && clock - c.used > 20) { c.fine.dispose(); c.fine = null; }
       }
     }
